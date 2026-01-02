@@ -1,0 +1,33 @@
+sequenceDiagram
+    participant User as User Interface
+    participant Kafka as Kafka Broker
+    participant MS as Memory Service
+    participant FM as Feedback Manager
+    participant MongoDB as MongoDB
+    participant Redis as Redis Cache
+    participant Analytics as Analytics Engine
+
+    User->>Kafka: Submit feedback event
+    Kafka->>MS: Consume feedback message
+    MS->>FM: Process feedback data
+    
+    FM->>FM: Validate feedback structure
+    FM->>FM: Perform sentiment analysis
+    FM->>FM: Calculate quality metrics
+    
+    FM->>MongoDB: Store feedback document
+    MongoDB-->>FM: Confirm storage
+    
+    FM->>Redis: Cache user preferences
+    FM->>Analytics: Update analytics data
+    
+    Analytics->>Analytics: Update trend analysis
+    Analytics->>Analytics: Check alert thresholds
+    
+    alt Quality Alert Triggered
+        Analytics->>MS: Generate quality alert
+        MS->>Kafka: Publish alert event
+    end
+    
+    FM-->>MS: Return processing result
+    MS-->>Kafka: Publish status update

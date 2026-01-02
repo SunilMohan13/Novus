@@ -1,0 +1,22 @@
+sequenceDiagram
+    participant AU as ArangoDB Updater
+    participant EE as Entity Extractor
+    participant KG as KG Updater
+    participant AR as ArangoDB
+
+    loop For each chunk
+        AU->>EE: Extract entities from chunk text
+        EE->>EE: Apply device model patterns
+        EE->>EE: Apply protocol patterns
+        EE->>EE: Apply error code patterns
+        EE->>EE: Calculate confidence scores
+        EE-->>AU: Return entities with confidence
+        
+        AU->>KG: Generate triples from entities
+        KG->>KG: Create subject-predicate-object triples
+        KG->>KG: Apply confidence thresholds
+        KG-->>AU: Return filtered triples
+        
+        AU->>AR: Store entities and relationships
+        AR-->>AU: Confirm storage
+    end

@@ -1,0 +1,29 @@
+flowchart LR
+    A[Chunk Batch] --> B[Validate Input]
+    B --> C[Extract Texts]
+    C --> D[Group by Content Type]
+    
+    subgraph "Content Type Processing"
+        D --> E[Technical Chunks]
+        D --> F[Structured Chunks]
+        D --> G[Text Chunks]
+        D --> H[Code Chunks]
+    end
+    
+    E --> I[Model Selection]
+    F --> I
+    G --> I
+    H --> I
+    
+    I --> J[Cache Check]
+    J --> K{Cache Hit?}
+    K -->|Yes| L[Use Cached]
+    K -->|No| M[Generate New]
+    
+    M --> N[API/Local Call]
+    N --> O[Validate Quality]
+    O --> P[Cache Result]
+    
+    L --> Q[Combine Results]
+    P --> Q
+    Q --> R[Publish Events]

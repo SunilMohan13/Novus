@@ -1,0 +1,83 @@
+# Notes and scratch files
+notes.txt
+*.notes
+scratch.*
+
+# Node
+node_modules/
+node_modules/*
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+
+# Package Managers
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Angular
+.angular/
+.angular/*
+dist/
+dist-server/
+tmp/
+out-tsc/
+bazel-out/
+
+# IDEs and Editors
+.idea/
+.project
+.classpath
+.c9/
+*.launch
+.settings/
+*.sublime-workspace
+.vscode/
+*.code-workspace
+.history/
+
+# OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Environment
+.env
+.env.local
+.env.*.local
+*.env
+
+# Logs
+logs/
+*.log
+
+# Build
+build/
+*.build
+
+# Tests
+coverage/
+.nyc_output/
+*.spec.ts.snap
+
+# Misc
+*.tmp
+*.temp
+.cache/
+
+# Docker
+docker-compose.override.yml
+
+# Angular specific
+e2e/*.js
+e2e/*.map
+*.ngfactory.ts
+*.ngsummary.json
+*.shim.ts
+
+# System Files
+.DS_Store
+Thumbs.db

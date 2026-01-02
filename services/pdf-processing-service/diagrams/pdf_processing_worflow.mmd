@@ -1,0 +1,30 @@
+sequenceDiagram
+    participant Kafka
+    participant Worker as PDF Worker
+    participant Processor as PDF Processor
+    participant ObjectStore as Object Store
+    participant StatusTracker as Status Tracker
+    participant Docling
+    
+    Kafka->>Worker: Upload event
+    Worker->>StatusTracker: Mark processing started
+    Worker->>ObjectStore: Download PDF content
+    ObjectStore-->>Worker: PDF bytes
+    
+    Worker->>Processor: Process PDF
+    Processor->>Docling: Parse document structure
+    Docling-->>Processor: Structured content
+    
+    Processor->>Processor: Semantic chunking
+    Processor->>Processor: Generate summaries
+    Processor-->>Worker: Processed chunks
+    
+    Worker->>StatusTracker: Mark chunking completed
+    
+    loop Batch Processing
+        Worker->>Kafka: Publish chunk batch
+        Worker->>Kafka: Publish summary events
+    end
+    
+    Worker->>StatusTracker: Mark processing completed
+    Worker->>Kafka: Publish completion event

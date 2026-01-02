@@ -1,0 +1,29 @@
+flowchart LR
+    A[Vector Batch Input] --> B[Validate Input]
+    B --> C[Extract Metadata]
+    C --> D[Resolve Collection]
+    
+    subgraph "Collection Resolution"
+        D --> E[Check Tenant Config]
+        E --> F[Validate Content Type]
+        F --> G[Select Target Collection]
+    end
+    
+    G --> H[Prepare Batch]
+    
+    subgraph "Batch Optimization"
+        H --> I[Optimize Batch Size]
+        I --> J[Validate Vectors]
+        J --> K[Format Payload]
+    end
+    
+    K --> L[Execute Insertion]
+    
+    subgraph "Database Operations"
+        L --> M[Insert Vectors]
+        M --> N[Update Metadata]
+        N --> O[Verify Insertion]
+    end
+    
+    O --> P[Update Status]
+    P --> Q[Publish Results]

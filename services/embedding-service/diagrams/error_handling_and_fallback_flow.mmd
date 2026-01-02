@@ -1,0 +1,26 @@
+sequenceDiagram
+    participant ES as Embedding Service
+    participant OpenAI as OpenAI API
+    participant Local as Local Models
+    participant Status as Status Tracker
+
+    ES->>OpenAI: Primary embedding request
+    alt OpenAI Success
+        OpenAI-->>ES: Return embeddings
+    else OpenAI Failure
+        ES->>Status: Log primary failure
+        ES->>Local: Fallback to local model
+        alt Local Success
+            Local-->>ES: Return embeddings
+        else Local Failure
+            ES->>Status: Log fallback failure
+            ES->>ES: Generate zero vector fallback
+        end
+    end
+    
+    ES->>ES: Validate embedding quality
+    alt Valid Embedding
+        ES->>ES: Continue processing
+    else Invalid Embedding
+        ES->>ES: Generate fallback embedding
+    end

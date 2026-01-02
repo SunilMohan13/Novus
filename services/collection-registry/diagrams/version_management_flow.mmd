@@ -1,0 +1,21 @@
+sequenceDiagram
+    participant Client
+    participant CR as Collection Registry
+    participant VM as Version Manager
+    participant MongoDB as MongoDB
+    participant Redis as Redis Cache
+
+    Client->>CR: POST /collections/{name}/versions
+    CR->>VM: Create new version
+    VM->>VM: Generate unique build ID
+    VM->>MongoDB: Store version with BUILDING status
+    VM-->>CR: Return version info
+    
+    Client->>CR: PUT /versions/{build_id}/activate
+    CR->>VM: Activate version request
+    VM->>MongoDB: Update version status to ACTIVE
+    VM->>MongoDB: Deprecate previous active version
+    VM->>Redis: Invalidate collection cache
+    VM->>Redis: Cache new active version
+    VM-->>CR: Confirm activation
+    CR-->>Client: Activation confirmed

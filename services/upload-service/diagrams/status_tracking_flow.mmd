@@ -1,0 +1,14 @@
+sequenceDiagram
+    participant Client
+    participant Upload as Upload Service
+    participant Status as Status Tracker
+    participant Redis
+
+    Client->>Upload: GET /status/{event_id}
+    Upload->>Status: Get detailed status
+    Status->>Redis: Query event stages
+    Redis-->>Status: Stage information
+    Status-->>Upload: Formatted status
+    Upload-->>Client: Status response
+    
+    Note over Client,Redis: Status includes: stages completed, current stage, progress %, errors

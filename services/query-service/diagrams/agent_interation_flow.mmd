@@ -1,0 +1,27 @@
+flowchart LR
+    subgraph "Understanding Phase"
+        A1[Query Understanding<br/>Agent]
+        A1 --> A2[Intent Classification]
+        A1 --> A3[Entity Extraction]
+        A1 --> A4[Complexity Analysis]
+    end
+    
+    subgraph "Retrieval Phase"
+        B1[Content Type<br/>Router]
+        B2[Graph Augmented<br/>Retrieval]
+        B3[Multimodal<br/>Retrieval]
+        
+        B1 --> B2
+        B2 --> B3
+    end
+    
+    subgraph "Optimization Phase"
+        C1[Semantic<br/>Reranker]
+        C2[Context<br/>Assembler]
+        
+        C1 --> C2
+    end
+    
+    A4 --> B1
+    B3 --> C1
+    C2 --> D[Response Synthesis]

@@ -1,0 +1,377 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "type": "logs",
+      "title": "Live Log Stream with Advanced Filtering",
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 0},
+      "options": {
+        "dedupStrategy": "exact",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showLabels": true,
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", container=~\"$container\"} |~ \"$log_level\" |= \"$search\" $line_filter",
+          "refId": "A",
+          "maxLines": 2000
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "heatmap",
+      "title": "Log Volume Heatmap by Hour",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "targets": [
+        {
+          "expr": "sum by (container) (count_over_time({job=\"docker\", container=~\"$container\"}[1h]))",
+          "refId": "A"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "piechart",
+      "title": "Log Distribution by Container",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "hideFrom": {"legend": false, "tooltip": false, "vis": false}
+          },
+          "mappings": [],
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (container) (count_over_time({job=\"docker\", container=~\"$container\"} [$__range]))",
+          "refId": "A",
+          "legendFormat": "{{container}}"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "bargauge",
+      "title": "Error Frequency by Service",
+      "gridPos": {"h": 6, "w": 8, "x": 0, "y": 20},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "custom": {
+            "displayMode": "gradient",
+            "orientation": "horizontal"
+          },
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 5},
+              {"color": "red", "value": 20}
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (container) (count_over_time({job=\"docker\", container=~\"$container\"} |~ \"(?i)(error|err|exception|fail|fatal)\" [$__range]))",
+          "refId": "A",
+          "legendFormat": "{{container}}"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "stat",
+      "title": "Critical Events",
+      "gridPos": {"h": 6, "w": 4, "x": 8, "y": 20},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "custom": {"displayMode": "lcd", "orientation": "horizontal"},
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 1},
+              {"color": "red", "value": 5}
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(count_over_time({job=\"docker\", container=~\"$container\"} |~ \"(?i)(fatal|critical|panic|emergency)\" [$__range]))",
+          "refId": "A"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "timeseries",
+      "title": "Response Time Trends (if available)",
+      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 20},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "axisLabel": "Response Time (ms)",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "hideFrom": {"legend": false, "tooltip": false, "vis": false},
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {"type": "linear"},
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {"group": "A", "mode": "none"},
+            "thresholdsStyle": {"mode": "off"}
+          },
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "red", "value": 80}
+            ]
+          },
+          "unit": "ms"
+        }
+      },
+      "targets": [
+        {
+          "expr": "avg_over_time({job=\"docker\", container=~\"$container\"} | regexp \"response_time=(?P<response_time>\\\\d+)\" | unwrap response_time [5m])",
+          "refId": "A",
+          "legendFormat": "{{container}}"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "table",
+      "title": "Recent Error Details",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 26},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "custom": {
+            "align": "auto",
+            "displayMode": "auto",
+            "filterable": true,
+            "sortable": true
+          },
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "red", "value": 80}
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "Time"},
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 200
+              }
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "container"},
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", container=~\"$container\"} |~ \"(?i)(error|err|exception|fail|fatal)\"",
+          "refId": "A",
+          "maxLines": 100
+        }
+      ],
+      "datasource": {"uid": "Loki"},
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "indexByName": {
+              "Time": 0,
+              "container": 1,
+              "Line": 2
+            },
+            "renameByName": {
+              "Line": "Error Message"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "logs",
+      "title": "Application Performance Logs",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 34},
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showLabels": true,
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", container=~\"$container\"} |~ \"(?i)(performance|slow|timeout|latency|duration)\"",
+          "refId": "A",
+          "maxLines": 500
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "logs",
+      "title": "Security & Authentication Logs",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 34},
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showLabels": true,
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", container=~\"$container\"} |~ \"(?i)(auth|security|login|unauthorized|forbidden|token|jwt|ssl|tls)\"",
+          "refId": "A",
+          "maxLines": 500
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    }
+  ],
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["logs", "loki", "advanced", "monitoring"],
+  "templating": {
+    "list": [
+      {
+        "name": "container",
+        "type": "custom",
+        "label": "Container",
+        "description": "Select container(s) to analyze",
+        "options": [
+          {"text": "All", "value": ".*", "selected": true},
+          {"text": "Novus Services", "value": "(api-gateway|embedding-service|pdf-processing-service|upload-service|query-service|memory-service|arangodb-updater|weaviate-manager|collection-registry)", "selected": false},
+          {"text": "Infrastructure", "value": "(kafka|redis|weaviate|arangodb|novus-mongo|minio|zookeeper|opensearch)", "selected": false},
+          {"text": "Monitoring", "value": "(grafana|prometheus|loki|promtail|jaeger)", "selected": false},
+          {"text": "API Gateway", "value": "api-gateway", "selected": false},
+          {"text": "Embedding Service", "value": "embedding-service", "selected": false},
+          {"text": "PDF Processing Service", "value": "pdf-processing-service", "selected": false},
+          {"text": "Upload Service", "value": "upload-service", "selected": false},
+          {"text": "Query Service", "value": "query-service", "selected": false},
+          {"text": "Memory Service", "value": "memory-service", "selected": false},
+          {"text": "ArangoDB Updater", "value": "arangodb-updater", "selected": false},
+          {"text": "Weaviate Manager", "value": "weaviate-manager", "selected": false},
+          {"text": "Collection Registry", "value": "collection-registry", "selected": false}
+        ],
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 0,
+        "current": {"text": "All", "value": ["$__all"]}
+      },
+      {
+        "name": "log_level",
+        "type": "custom",
+        "label": "Log Level",
+        "description": "Filter by log level",
+        "options": [
+          {"text": "All Levels", "value": "", "selected": true},
+          {"text": "FATAL/CRITICAL", "value": "(?i)(fatal|critical|panic|emergency)", "selected": false},
+          {"text": "ERROR", "value": "(?i)error", "selected": false},
+          {"text": "WARN", "value": "(?i)warn", "selected": false},
+          {"text": "INFO", "value": "(?i)info", "selected": false},
+          {"text": "DEBUG", "value": "(?i)debug", "selected": false},
+          {"text": "TRACE", "value": "(?i)trace", "selected": false}
+        ],
+        "includeAll": false,
+        "multi": false,
+        "refresh": 0,
+        "current": {"text": "All Levels", "value": ""}
+      },
+      {
+        "name": "search",
+        "type": "textbox",
+        "label": "Search Text",
+        "description": "Search for specific text in logs",
+        "query": "",
+        "current": {"text": "", "value": ""}
+      },
+      {
+        "name": "line_filter",
+        "type": "custom",
+        "label": "Line Filter",
+        "description": "Additional line-based filtering",
+        "options": [
+          {"text": "No Filter", "value": "", "selected": true},
+          {"text": "Exclude Debug", "value": "!~ \"(?i)debug\"", "selected": false},
+          {"text": "Only Errors & Warnings", "value": "|~ \"(?i)(error|warn|exception|fail)\"", "selected": false},
+          {"text": "Performance Issues", "value": "|~ \"(?i)(slow|timeout|performance|latency)\"", "selected": false},
+          {"text": "Authentication Events", "value": "|~ \"(?i)(auth|login|token|unauthorized)\"", "selected": false},
+          {"text": "Database Operations", "value": "|~ \"(?i)(query|insert|update|delete|transaction)\"", "selected": false},
+          {"text": "Network Events", "value": "|~ \"(?i)(connect|disconnect|timeout|network|socket)\"", "selected": false}
+        ],
+        "includeAll": false,
+        "multi": false,
+        "refresh": 0,
+        "current": {"text": "No Filter", "value": ""}
+      },
+      {
+        "name": "severity",
+        "type": "custom",
+        "label": "Severity Filter",
+        "description": "Filter by issue severity",
+        "options": [
+          {"text": "All", "value": "", "selected": true},
+          {"text": "High (Fatal/Critical)", "value": "|~ \"(?i)(fatal|critical|panic|emergency)\"", "selected": false},
+          {"text": "Medium (Error)", "value": "|~ \"(?i)error\"", "selected": false},
+          {"text": "Low (Warning)", "value": "|~ \"(?i)warn\"", "selected": false}
+        ],
+        "includeAll": false,
+        "multi": false,
+        "refresh": 0,
+        "current": {"text": "All", "value": ""}
+      }
+    ]
+  },
+  "time": {"from": "now-6h", "to": "now"},
+  "timezone": "",
+  "title": "Advanced Log Analysis",
+  "uid": "logs-advanced-analysis",
+  "refresh": "30s"
+}

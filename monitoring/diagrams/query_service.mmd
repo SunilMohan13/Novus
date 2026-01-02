@@ -1,0 +1,63 @@
+graph LR
+  subgraph routing [Routing & Decision]
+    Router[(Complexity & Content-Type Router)]
+    Complexity --> Router
+    Intent --> Router
+  end
+
+  subgraph retrieval [Retrieval Layer]
+    VS[(Vector Search — Vector DB)]
+    KG[(Knowledge Graph / Graph DB)]
+    MM[(Multimodal Store — images/audio/video)]
+    DirectSearch[(Direct Vector Search Service)]
+    MultiAgent[(Multi-Agent Retrieval Pipeline)]
+
+    Router -- simple --> DirectSearch
+    Router -- complex --> MultiAgent
+    Router -- relationship --> KG
+
+    DirectSearch --> VS
+    MultiAgent --> VS
+    MultiAgent --> KG
+    MultiAgent --> MM
+  end
+
+  subgraph optimization [Optimization & Assembly]
+    Reranker[(Semantic Reranker Agent)]
+    Assembler[(Content Assembler / Context Builder)]
+    Reranker --> Assembler
+    DirectSearch --> Reranker
+    MultiAgent --> Reranker
+  end
+
+  subgraph synthesis [Synthesis & Reasoning]
+    LLM[(LLM / Synthesis Agent)]
+    Tools[(Tooling & External Connectors)]
+    LLM --> Tools
+    Assembler --> LLM
+  end
+
+  subgraph output [Response & Telemetry]
+    Results[(Results Compilation & Formatter)]
+    Final[(Final Response)]
+    LLM --> Results
+    Results --> Final
+    Final --> Client[Client / UI / API Consumer]
+  end
+
+  subgraph infra [Infrastructure & Observability]
+    Cache[(Caching Layer)]
+    EmbJob[(Embedding/Indexing Jobs)]
+    Logs[(Logging & Tracing)]
+    MLMon[(Model & Prompt Monitoring)]
+    Orch -.-> Cache
+    VS -.-> EmbJob
+    KG -.-> EmbJob
+    Logs -.-> Orch
+    MLMon -.-> LLM
+  end
+
+  %% Cross connections
+  Assembler --> Cache
+  Router --> Cache
+  QA -.-> Logs

@@ -1,0 +1,254 @@
+<div class="page-container" [class.dark-mode]="isDarkMode$ | async">
+  <div class="main-content">
+    <div class="threads-sidebar">
+      <div class="card full-height card-design subtle sidebar-heade">
+        <div class="card-body">
+        <!-- <div class="sidebar-header">
+          <div class="theme-toggle">
+            <h2 class="header-heading-title">Novus Chat</h2>
+          </div>
+        </div> -->
+        <div class="tabs">
+          <div class="tab" [class.active]="activeTab === 'chat'" (click)="selectTab('chat')">Chat</div>
+          <!-- <div class="tab" [class.active]="activeTab === 'settings'" (click)="selectTab('settings')">Settings</div> -->
+          <div class="tab" [class.active]="activeTab === 'data'" (click)="selectTab('data')">Data</div>
+        </div>
+
+        <div *ngIf="activeTab === 'data'" class="data-views">
+          <div class="data-view-tab" [class.active]="activeDataView === 'dashboard'" (click)="selectDataView('dashboard')">Dashboard</div>
+          <div class="data-view-tab" [class.active]="activeDataView === 'import'" (click)="selectDataView('import')">Upload</div>
+          <div class="data-view-tab" [class.active]="activeDataView === 'status'" (click)="selectDataView('status')">Status</div>
+        </div>
+
+        <div *ngIf="activeTab === 'chat'">
+          <button class="new-thread-button" tooltip="New thread" appearance="icon" (click)="newThread()">
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 256 256" style="color: #2774d9">
+              <path d="M232.49,55.51l-32-32a12,12,0,0,0-17,0l-96,96A12,12,0,0,0,84,128v32a12,12,0,0,0,12,12h32a12,12,0,0,0,8.49-3.51l96-96A12,12,0,0,0,232.49,55.51ZM192,49l15,15L196,75,181,60Zm-69,99H108V133l56-56,15,15Zm105-7.43V208a20,20,0,0,1-20,20H48a20,20,0,0,1-20-20V48A20,20,0,0,1,48,28h67.43a12,12,0,0,1,0,24H52V204H204V140.57a12,12,0,0,1,24,0Z"></path>
+            </svg>
+            New chat
+          </button>
+         <div *ngFor="let group of ['Today', 'Previous 30 days', 'Older']" class="thread-group">
+            <h6 class="group-title">{{ group }}</h6>
+            <div *ngIf="(groupedThreads[group] || []).length > 0; else noThreads">
+              <button *ngFor="let thread of groupedThreads[group]" 
+                      class="thread-item"
+                      [class.active]="activeIndex[thread._id]"
+                      (click)="selectThread(thread)">
+                <span class="thread-title">{{ thread.name || thread.usecase_name }}</span>
+                <button class="thread-delete" 
+                        (click)="$event.stopPropagation(); deleteThread(thread._id)">
+                  <i class="fas fa-trash"></i>
+                </button>
+              </button>
+            </div>
+            <ng-template #noThreads>
+              <p class="no-threads" *ngIf="group === 'Older'">No chats in this period.</p>
+            </ng-template>
+          </div>
+        </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="chat-area">
+      <div [ngSwitch]="activeTab">
+        <div *ngSwitchCase="'chat'">
+          <div class="conversation-card card-design">
+            <div class="chat-content-wrapper">
+              <div #chatContainer class="messages-container" (scroll)="onScroll($event)">
+              <!-- Welcome Screen -->
+              <div *ngIf="isNewThread" class="welcome-container"> 
+               <div class="cm-ai-welcome">
+                  <div class="greeting">
+                    <div class="greeting-logo">
+                     <!-- <img src="../../../assets/N-bg.png" alt="" srcset=""> -->
+                    </div>
+                    <div class="greeting-text"> 
+                      <h1 class="cm-heading cm-heading-primary">How can I help you today?</h1>
+                      <p class="cm-text cm-text-color-regular cm-text-size-p3 cm-text-weight-regular"
+                        style="text-align: center;">I am the Novus chat Assistant. your partner in network monitoring, 
+                        troubleshooting, and performance reporting. Please type in your query.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+    
+              <!-- Chat View -->
+              <div *ngIf="!isNewThread" class="chat-history">
+                <div *ngFor="let message of messages; let i = index; trackBy: trackByMessageId" class="message-wrapper" 
+                     [attr.data-message-index]="i"
+                     [ngClass]="{'message-new': isNewMessage(i), 'message-existing': !isNewMessage(i)}">
+                   <div *ngIf="message.message.metadata.sender === 'USER'" class="card-design cm-user-message">
+                    <div class="cm-user-message-title"> 
+                      <img
+                          src="assets/profileImg.jpg"
+                          alt="ai assistant logo" height="24" width="24" class="you-radius">
+                         <p class="cm-text cm-text-color-regular cm-text-size-p2 cm-text-weight-semibold">{{ username || 'You' }}</p>
+                      <p class="cm-ai-response-timestamp cm-text cm-text-color-regular cm-text-size-p4 cm-text-weight-regular">
+                        {{message.createdAt | customDateTime}}
+                      </p>
+                      <button class="btn btn-sm btn-icon" (click)="editMessage(message)">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                          <path d="M3 21v-4.25L16.2 3.575q.3-.275.663-.425.362-.15.762-.15t.775.15q.375.15.65.45L20.425 5q.3.275.438.65.137.375.137.75t-.137.75q-.138.375-.438.65L7.25 21zM17.6 7.8L19 6.4 17.6 5l-1.4 1.4z" fill="currentColor"></path>
+                        </svg>
+                      </button>
+                    </div>
+                    <p class="cm-text cm-text-color-regular cm-text-size-p2 cm-text-weight-regular">
+                      {{message.message.output}}</p>
+                  </div>
+                  <div *ngIf="message.message.metadata.sender === 'SYSTEM'" class="card-design cm-ai-response-container"
+                       [ngClass]="{'response-new': isNewMessage(i), 'response-existing': !isNewMessage(i)}">
+                      <div class="cm-ai-response-title"><img
+                          src="assets/botIcon.png"
+                          alt="ai assistant logo" height="24" width="24">
+                        <p class="cm-text cm-text-color-regular cm-text-size-p2 cm-text-weight-semibold">AI Assistant
+                        </p>
+                        <p
+                          class="cm-ai-response-timestamp cm-text cm-text-color-regular cm-text-size-p4 cm-text-weight-regular">
+                          {{message.createdAt | customDateTime}}</p>
+                      </div>
+                      <div class="message-bubble" [ngClass]="{'user-message': message.message.metadata.sender === 'USER', 'ai-message': message.message.metadata.sender === 'SYSTEM'}">
+                        <div *ngIf="message.message.metadata.sender === 'USER'" class="message-content"
+                          [innerHTML]="message.message.safeOutput"></div>
+                        <div *ngIf="message.message.metadata.sender === 'SYSTEM'" class="message-content" 
+                             [ngClass]="{'message-streaming': !message.isLoading && isNewMessage(i), 'message-complete': !message.isLoading && isNewMessage(i), 'message-static': !isNewMessage(i)}">
+                          <div [innerHTML]="message.message.safeOutput" class="ai-response-text"></div>
+                          <div *ngIf="message.isLoading" class="ai-thinking-container">
+                            <!-- Pulsing Brain Icon -->
+                            <div class="thinking-icon">
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" class="brain-icon">
+                                <path d="M12 2C13.1 2 14 2.9 14 4C14 4.74 13.6 5.39 13 5.73C13.6 6.27 14 7.09 14 8C14 8.91 13.6 9.73 13 10.27C13.6 10.61 14 11.26 14 12C14 12.74 13.6 13.39 13 13.73C13.6 14.27 14 15.09 14 16C14 17.1 13.1 18 12 18C10.9 18 10 17.1 10 16C10 15.09 10.4 14.27 11 13.73C10.4 13.39 10 12.74 10 12C10 11.26 10.4 10.61 11 10.27C10.4 9.73 10 8.91 10 8C10 7.09 10.4 6.27 11 5.73C10.4 5.39 10 4.74 10 4C10 2.9 10.9 2 12 2Z" fill="currentColor"/>
+                              </svg>
+                            </div>
+                            
+                            <!-- Typing Animation -->
+                            <div class="typing-animation">
+                              <span class="typing-text">Novus is thinking</span>
+                              <span class="cursor-blink">|</span>
+                            </div>
+                            
+                            <!-- Animated Dots -->
+                            <div class="modern-loading-dots">
+                              <div class="dot"></div>
+                              <div class="dot"></div>
+                              <div class="dot"></div>
+                            </div>
+                          </div>
+                          <div *ngIf="message.message.metadata.type === 'file'" class="file-display">
+                            <div class="file-icon">
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"></path>
+                                <path d="M13 2v7h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"></path>
+                              </svg>
+                            </div>
+                            <div class="file-info">
+                              <span class="cm-text cm-text-color-regular cm-text-size-p2 cm-text-weight-regular">{{ message.message.filename }}</span>
+                              <button class="btn btn-sm btn-icon" (click)="downloadFile(message.message.filename, message.message.content)">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                  <path d="M12 3v12m0 0l-4-4m4 4l4-4M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+                                </svg>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <div *ngIf="message.message.metadata.sender === 'SYSTEM' && !message.isLoading" class="message-actions">
+                        <button class="btn btn-sm btn-icon action-btn" (click)="copyToClipboard(message.message.output)">
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <rect x="9" y="9" width="13" height="13" rx="2" stroke="currentColor" stroke-width="2" fill="none"></rect>
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="2" fill="none"></path>
+                          </svg>
+                        </button>
+                        <!-- <button class="btn btn-sm btn-icon action-btn" (click)="openFeedback('positive', message)">
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M7 22V11M2 13v-2c0-1.1.9-2 2-2h3.28a2 2 0 0 0 1.8-1.11L11.38 3a1.2 1.2 0 0 1 2.22.47L13 10h6.34A2 2 0 0 1 21.3 12.3l-1.9 6.6A2 2 0 0 1 17.47 20H13a2 2 0 0 1-2-2v-3.28a2 2 0 0 0-1.11-1.8L7 11.62V22" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+                          </svg>
+                        </button>
+                        <button class="btn btn-sm btn-icon action-btn" (click)="openFeedback('negative', message)">
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M17 2v11m5-9v2c0 1.1-.9 2-2 2h-3.28a2 2 0 0 0-1.8 1.11L12.62 21a1.2 1.2 0 0 1-2.22-.47L11 14H4.66A2 2 0 0 1 2.7 11.7l1.9-6.6A2 2 0 0 1 6.53 4H11a2 2 0 0 1 2 2v3.28a2 2 0 0 0 1.11 1.8L17 12.38V2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+                          </svg>
+                        </button> -->
+                      </div>
+                      <div *ngIf="message._id == feedbackMessageId">
+                        <hr class="my-3">
+                        <p>
+                          <b>Why have you given this feedback? (optional)</b>
+                        </p>
+                        <form [formGroup]="feedbackForm">
+                          <div style="margin-top: 10px;">
+                            <label *ngFor="let option of feedbackType === 'positive' ? positiveOptions : negativeOptions"
+                              style="display: inline-flex; align-items: center; margin-right: 16px;">
+                              <input type="checkbox" class="form-check-input">
+                              &nbsp;{{option}}
+                            </label>
+                          </div>
+                          <div style="margin-top: 10px;">
+                            <textarea class="form-control" rows="3"></textarea>
+                          </div>
+                          <div style="margin-top: 10px; display: flex; justify-content: flex-end;">
+                            <button style="margin-right: 10px;" class="btn btn-sm btn-secondary"
+                              (click)="closeFeedback()">Skip</button>
+                            <button class="btn btn-sm btn-primary">Submit</button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="chat-footer">
+                <div class="textarea-container" 
+                     [class.has-clear-btn]="textareaValue">
+                  
+                  <textarea #textarea [(ngModel)]="textareaValue" class="cm-ai-footer-input"
+                    placeholder="Hello! I am the Novus chat Assistant. Please type in your query..." 
+                    (keydown)="onKeyDown($event)" 
+                    (input)="autoResize(textarea)">
+                  </textarea>
+                  
+                  <!-- Clear Button -->
+                  <button *ngIf="textareaValue" 
+                          (click)="textareaValue = ''" 
+                          class="btn btn-sm btn-icon clear-btn show">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+                    </svg>
+                  </button>
+                  
+                  <!-- Send Button -->
+                  <button class="btn btn-icon cm-ai-footer-button" 
+                          [disabled]="loadingSend || textareaValue.trim() === ''" 
+                          title="Send message" 
+                          name="Send" 
+                          (click)="sendMessage()"
+                          [attr.aria-label]="loadingSend ? 'Sending message...' : 'Send message'">
+                    <span *ngIf="loadingSend" class="spinner-border spinner-border-sm"></span>
+                    <svg *ngIf="!loadingSend" width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div *ngSwitchCase="'settings'">
+          <div class="conversation-card card-design">
+            <app-settings-dashboard></app-settings-dashboard>
+          </div>
+        </div>
+        <div *ngSwitchCase="'data'" class="full-height-content">
+          <div class="conversation-card card-design">
+            <app-data-dashboard *ngIf="activeDataView === 'dashboard'" (sourceClicked)="showDocuments()"></app-data-dashboard>
+            <app-import-data *ngIf="activeDataView === 'import'"></app-import-data>
+            <app-status-dashboard *ngIf="activeDataView === 'status'"></app-status-dashboard>
+          </div>
+        </div>
+        <div *ngSwitchCase="'documents'">
+          <app-document-list></app-document-list>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

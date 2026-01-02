@@ -1,0 +1,22 @@
+flowchart LR
+    A[Document Chunks] --> B[Text Preprocessing]
+    B --> C[Pattern Matching]
+    
+    subgraph "Domain-Specific Extraction"
+        C --> D[Device Model Extraction]
+        C --> E[Protocol Extraction]
+        C --> F[Error Code Extraction]
+        C --> G[Custom Entity Extraction]
+    end
+    
+    D --> H[Confidence Scoring]
+    E --> H
+    F --> H
+    G --> H
+    
+    H --> I[Threshold Filtering]
+    I --> J[Entity Validation]
+    J --> K[Triple Generation]
+    
+    K --> L[Relationship Creation]
+    L --> M[Graph Storage]

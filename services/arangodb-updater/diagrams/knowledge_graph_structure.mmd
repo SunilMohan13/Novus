@@ -1,0 +1,40 @@
+graph TD
+    subgraph "Document Level"
+        DOC[Document Node<br/>Metadata & Summary]
+    end
+    
+    subgraph "Chunk Level"
+        C1[Chunk 1<br/>Text & Embedding]
+        C2[Chunk 2<br/>Text & Embedding]
+        C3[Chunk 3<br/>Text & Embedding]
+    end
+    
+    subgraph "Entity Level"
+        E1[Protocol: BGP]
+        E2[Device: ASR9000]
+        E3[Error: %BGP-5-ADJCHANGE]
+        E4[Concept: Routing]
+    end
+    
+    subgraph "Relationship Types"
+        R1[CONTAINS]
+        R2[MENTIONS]
+        R3[DESCRIBES]
+        R4[RELATES_TO]
+        R5[SIMILAR_TO]
+    end
+    
+    DOC -->|R1| C1
+    DOC -->|R1| C2
+    DOC -->|R1| C3
+    
+    C1 -->|R2| E1
+    C1 -->|R2| E2
+    C2 -->|R3| E3
+    C3 -->|R2| E4
+    
+    C1 -.->|R5| C2
+    C2 -.->|R5| C3
+    
+    E1 -->|R4| E4
+    E2 -->|R4| E1

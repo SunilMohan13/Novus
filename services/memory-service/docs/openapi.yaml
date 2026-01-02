@@ -1,0 +1,17 @@
+openapi: 3.0.3
+info:
+  title: Memory Service API
+  version: 1.0.0
+  description: |
+    Background service that stores feedback and interaction data for learning-to-rank and trajectory embeddings.
+servers:
+  - url: http://localhost:8008
+paths:
+  /health:
+    get:
+      summary: Health check (if exposed)
+      responses:
+        '200':
+          description: Service healthy
+components: {}
+

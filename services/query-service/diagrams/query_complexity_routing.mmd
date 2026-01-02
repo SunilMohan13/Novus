@@ -1,0 +1,17 @@
+flowchart TD
+    A[Query Input] --> B{Analyze Query}
+    
+    B -->|Simple Factual| C[Direct Vector Search]
+    B -->|Complex Multi-Part| D[Full Pipeline]
+    B -->|Relationship Query| E[Graph-First Search]
+    B -->|Technical Query| F[Specialized Routing]
+    
+    C --> G[Vector Results]
+    D --> H[Multi-Agent Processing]
+    E --> I[Graph Traversal]
+    F --> J[Content-Type Routing]
+    
+    G --> K[Quick Response]
+    H --> L[Comprehensive Response]
+    I --> M[Relationship Response]
+    J --> N[Technical Response]

@@ -1,0 +1,40 @@
+sequenceDiagram
+    participant WM as Weaviate Manager
+    participant Kafka as Kafka Broker
+    participant AU as ArangoDB Updater
+    participant EE as Entity Extractor
+    participant KG as KG Updater
+    participant AR as ArangoDB
+    participant ST as Status Tracker
+
+    WM->>Kafka: Publish embedding_events
+    Kafka->>AU: Consume embedding batch
+    AU->>ST: Mark KG processing started
+    
+    AU->>EE: Extract entities from chunks
+    EE->>EE: Apply domain-specific patterns
+    EE->>EE: Calculate confidence scores
+    EE-->>AU: Return extracted entities
+    
+    AU->>KG: Process document knowledge graph
+    KG->>AR: Store document metadata
+    AR-->>KG: Return document ID
+    
+    KG->>AR: Store chunk relationships
+    AR-->>KG: Return chunk IDs
+    
+    KG->>KG: Calculate semantic similarities
+    KG->>AR: Create semantic relationships
+    AR-->>KG: Confirm relationship creation
+    
+    KG->>KG: Extract content relationships
+    KG->>AR: Store entity relationships
+    AR-->>KG: Confirm entity storage
+    
+    KG->>KG: Generate legacy triples
+    KG->>AR: Store triple relationships
+    AR-->>KG: Confirm triple storage
+    
+    KG-->>AU: Return processing results
+    AU->>ST: Mark KG processing completed
+    AU->>Kafka: Publish status update

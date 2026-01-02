@@ -1,0 +1,31 @@
+flowchart TB
+    %% Nodes
+    Query([User Query]) --> QU["Query Understanding Agent\n(intent detection, query reformulation)"]
+    QU --> Router["Router Agent\n(decides retrieval strategy)"]
+    
+    %% Retrieval paths
+    Router --> VR["Vector Retrieval Agent\n(semantic similarity search)"]
+    Router --> SR["Sparse Retrieval Agent\n(keyword/BM25 search)"]
+    Router --> GR["Graph Retrieval Agent\n(knowledge graph traversal)"]
+    
+    %% Fusion
+    VR --> Fusion["Fusion & Rerank Agent\n(combine + rerank candidates)"]
+    SR --> Fusion
+    GR --> Fusion
+    
+    %% Synthesis
+    Fusion --> Synthesis["Synthesis Agent\n(LLM-based response synthesis)"]
+    Synthesis --> Response([Final Response])
+    
+    %% Subgraph for retrieval
+    subgraph "Retrieval Agents"
+        direction TB
+        VR
+        SR
+        GR
+    end
+    
+    %% Notes for clarity (use simple shapes)
+    Router -.-> Note1["Uses multiple retrieval strategies to maximize coverage"]
+    Fusion -.-> Note2["Reranks based on relevance, recency, diversity"]
+    Synthesis -.-> Note3["Generates coherent final answer with grounding"]

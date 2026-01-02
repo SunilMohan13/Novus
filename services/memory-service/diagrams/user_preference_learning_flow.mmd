@@ -1,0 +1,21 @@
+flowchart TD
+    A[User Interaction Event] --> B[Extract Behavioral Signals]
+    B --> C[Analyze Interaction Patterns]
+    C --> D{Significant Pattern?}
+    
+    D -->|Yes| E[Update Preference Model]
+    D -->|No| F[Log Interaction Data]
+    
+    E --> G[Calculate Confidence Score]
+    G --> H{Confidence > Threshold?}
+    
+    H -->|Yes| I[Update User Profile]
+    H -->|No| J[Store as Potential Preference]
+    
+    I --> K[Cache Updated Preferences]
+    J --> K
+    F --> K
+    
+    K --> L[Generate Personalization Rules]
+    L --> M[Update Recommendation Engine]
+    M --> N[Trigger Profile Analytics]

@@ -1,0 +1,48 @@
+graph TB
+    subgraph "API Layer"
+        API[FastAPI Application<br/>RESTful Endpoints]
+        MW[CORS Middleware<br/>Request Validation]
+        DOC[OpenAPI Documentation<br/>Swagger UI]
+    end
+    
+    subgraph "Service Layer"
+        RM[Registry Manager<br/>Collection Lifecycle]
+        VM[Version Manager<br/>Version Control]
+        CM[Cache Manager<br/>Performance Optimization]
+    end
+    
+    subgraph "Data Layer"
+        MongoDB[MongoDB<br/>Persistent Storage]
+        Redis[Redis Cache<br/>High-Performance Cache]
+        IDX[Advanced Indexing<br/>Query Optimization]
+    end
+    
+    subgraph "Integration Layer"
+        SD[Service Discovery<br/>Collection Resolution]
+        MT[Multi-Tenant<br/>Isolation]
+        AN[Analytics<br/>Usage Statistics]
+    end
+    
+    subgraph "Monitoring"
+        PM[Prometheus Metrics]
+        HC[Health Checks]
+        LOG[Structured Logging]
+    end
+    
+    API --> MW
+    MW --> RM
+    MW --> VM
+    RM --> CM
+    VM --> CM
+    
+    RM --> MongoDB
+    VM --> MongoDB
+    CM --> Redis
+    
+    RM --> SD
+    RM --> MT
+    VM --> AN
+    
+    API --> PM
+    API --> HC
+    API --> LOG

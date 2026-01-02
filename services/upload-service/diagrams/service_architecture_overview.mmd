@@ -1,0 +1,46 @@
+graph TB
+    subgraph "Client Layer"
+        WEB[Web Interface]
+        API[API Clients]
+        MOBILE[Mobile Apps]
+    end
+    
+    subgraph "Upload Service"
+        MAIN[Main Application]
+        META[Metadata Extractor]
+        STORE[Object Store Service]
+        EVENT[Event Publisher]
+        IDEM[Idempotency Service]
+        STATUS[Status Tracker]
+    end
+    
+    subgraph "External Services"
+        MINIO[(MinIO<br/>Object Storage)]
+        KAFKA[(Kafka<br/>Message Queue)]
+        REDIS[(Redis<br/>Cache & Status)]
+    end
+    
+    subgraph "Downstream Services"
+        PDF[PDF Processing]
+        EMBED[Embedding Service]
+        WEAVIATE[Weaviate Manager]
+    end
+    
+    WEB --> MAIN
+    API --> MAIN
+    MOBILE --> MAIN
+    
+    MAIN --> META
+    MAIN --> STORE
+    MAIN --> EVENT
+    MAIN --> IDEM
+    MAIN --> STATUS
+    
+    STORE --> MINIO
+    EVENT --> KAFKA
+    IDEM --> REDIS
+    STATUS --> REDIS
+    
+    KAFKA --> PDF
+    KAFKA --> EMBED
+    KAFKA --> WEAVIATE

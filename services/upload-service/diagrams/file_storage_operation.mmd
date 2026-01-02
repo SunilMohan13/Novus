@@ -1,0 +1,19 @@
+graph TD
+    BUCKET[MinIO Bucket: documents] --> TENANT1[tenant-1/]
+    BUCKET --> TENANT2[tenant-2/]
+    BUCKET --> TENANT3[tenant-N/]
+    
+    TENANT1 --> DATE1[2024/01/15/]
+    TENANT1 --> DATE2[2024/01/16/]
+    
+    DATE1 --> HASH1[content-hash-abc123/]
+    DATE1 --> HASH2[content-hash-def456/]
+    
+    HASH1 --> FILE1[document.pdf]
+    HASH2 --> FILE2[manual.pdf]
+    
+    style BUCKET fill:#e1f5fe
+    style TENANT1 fill:#f3e5f5
+    style DATE1 fill:#e8f5e8
+    style HASH1 fill:#fff3e0
+    style FILE1 fill:#fce4ec

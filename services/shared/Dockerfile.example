@@ -1,0 +1,40 @@
+# Example Dockerfile for Novus microservices with shared utilities
+
+FROM python:3.12-slim
+
+# Set working directory
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    gcc \
+    g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy shared utilities first (for better Docker layer caching)
+COPY shared/ /app/shared/
+
+# Install shared utilities as editable package
+RUN pip install -e /app/shared/
+
+# Copy service-specific requirements and install
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy service code
+COPY app/ /app/app/
+
+# Set Python path to include the app directory
+ENV PYTHONPATH="/app:$PYTHONPATH"
+
+# Create non-root user for security
+RUN useradd --create-home --shell /bin/bash app \
+    && chown -R app:app /app
+USER app
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD python -c "import requests; requests.get('http://localhost:8000/health')" || exit 1
+
+# Default command (override in docker-compose.yml)
+CMD ["python", "-m", "app.main"]

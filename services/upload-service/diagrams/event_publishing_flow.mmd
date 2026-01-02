@@ -1,0 +1,14 @@
+sequenceDiagram
+    participant Upload as Upload Service
+    participant EventPub as Event Publisher
+    participant Kafka
+    participant PDFProc as PDF Processing Service
+
+    Upload->>EventPub: Publish upload event
+    EventPub->>EventPub: Serialize event data
+    EventPub->>Kafka: Send to upload_events topic
+    Kafka-->>EventPub: Acknowledge
+    EventPub-->>Upload: Success confirmation
+    
+    Kafka->>PDFProc: Deliver event
+    PDFProc->>PDFProc: Begin processing

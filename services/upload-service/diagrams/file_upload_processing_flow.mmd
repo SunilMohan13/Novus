@@ -1,0 +1,37 @@
+sequenceDiagram
+    participant Client
+    participant Upload as Upload Service
+    participant MetaExt as Metadata Extractor
+    participant ObjStore as Object Storage
+    participant Idem as Idempotency Service
+    participant Status as Status Tracker
+    participant Kafka
+    participant Redis
+
+    Client->>Upload: POST /upload (multipart PDF)
+    Upload->>Status: Mark upload received
+    Upload->>Upload: Validate file type
+    Upload->>Upload: Compute content hash
+    Upload->>Idem: Check for duplicates
+    
+    alt Duplicate Found
+        Idem-->>Upload: Return cached result
+        Upload-->>Client: 409 Duplicate detected
+    else New File
+        Upload->>MetaExt: Extract metadata
+        MetaExt->>MetaExt: Analyze filename patterns
+        MetaExt->>MetaExt: Parse PDF content (first 3 pages)
+        MetaExt-->>Upload: Extracted metadata
+        
+        Upload->>Status: Mark metadata extracted
+        Upload->>ObjStore: Store file
+        ObjStore->>ObjStore: Generate tenant-isolated path
+        ObjStore-->>Upload: File URI
+        
+        Upload->>Status: Mark file stored
+        Upload->>Kafka: Publish upload event
+        Upload->>Status: Mark event published
+        Upload->>Idem: Cache result
+        Upload->>Redis: Update status
+        Upload-->>Client: 200 Upload successful
+    end

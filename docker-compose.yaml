@@ -1,0 +1,762 @@
+services:
+  # Message Queue (Kafka)
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.1
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - novus-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://:9092,PLAINTEXT_HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_LOG4J_LOGGERS: "kafka.controller=INFO,kafka.producer.async.DefaultEventHandler=INFO,state.change.logger=INFO"
+    networks:
+      - novus-network
+
+  # Vector Database (Weaviate)
+  weaviate:
+    container_name: weaviate
+    image: semitechnologies/weaviate:latest
+    ports:
+      - "8080:8080"
+      - "50051:50051"
+    environment:
+      QUERY_DEFAULTS_LIMIT: 25
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: 'true'
+      PERSISTENCE_DATA_PATH: '/var/lib/weaviate'
+      DEFAULT_VECTORIZER_MODULE: 'none'
+      ENABLE_MODULES: 'text2vec-openai,text2vec-cohere,text2vec-huggingface,ref2vec-centroid,generative-openai,qna-openai'
+      CLUSTER_HOSTNAME: 'node1'
+      CLUSTER_JOIN: ''
+    volumes:
+      - weaviate_data:/var/lib/weaviate
+    networks:
+      - novus-network
+
+  # Graph Database (ArangoDB)
+  arangodb:
+    image: arangodb/arangodb:latest
+    container_name: arangodb
+    environment:
+      ARANGO_ROOT_PASSWORD: novus123
+      ARANGO_NO_AUTH: 0
+    ports:
+      - "8529:8529"
+    volumes:
+      - arangodb_data:/var/lib/arangodb3
+      - arangodb_apps:/var/lib/arangodb3-apps
+    networks:
+      - novus-network
+
+  # Search Engine (OpenSearch)
+  opensearch:
+    image: opensearchproject/opensearch:2.11.1
+    container_name: opensearch
+    environment:
+      - cluster.name=opensearch-cluster
+      - node.name=opensearch-node1
+      - discovery.seed_hosts=opensearch-node1
+      - cluster.initial_cluster_manager_nodes=opensearch-node1
+      - bootstrap.memory_lock=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+      - "DISABLE_INSTALL_DEMO_CONFIG=true"
+      - "DISABLE_SECURITY_PLUGIN=true"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    ports:
+      - "9200:9200"
+      - "9600:9600"
+    networks:
+      - novus-network
+
+  # Cache and Message Broker (Redis)
+  redis:
+    container_name: redis
+    image: redis:latest
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - novus-network
+
+  # Redis Exporter for Prometheus monitoring
+  redis-exporter:
+    container_name: redis-exporter
+    image: oliver006/redis_exporter:latest
+    ports:
+      - "9121:9121"
+    environment:
+      - REDIS_ADDR=redis:6379
+    depends_on:
+      - redis
+    networks:
+      - novus-network
+
+  # MongoDB for Auth and History
+  mongo:
+    image: mongo:8.0.13
+    container_name: novus-mongo
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=novus
+      - MONGO_INITDB_ROOT_PASSWORD=novus
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - novus-network
+
+  # Object Storage (MinIO)
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - novus-network
+
+  # API Gateway
+  api-gateway:
+    build:
+      context: .
+      dockerfile: ./services/api-gateway/Dockerfile
+    container_name: api-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - PYTHONPATH=/app:/app/shared
+      - SERVICE_NAME=api-gateway
+      - SERVICE_VERSION=1.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=INFO
+      - ENABLE_METRICS=true
+      - JWT_SECRET=${JWT_SECRET:-your-super-secret-jwt-key-change-in-production}
+      - JWT_ALGORITHM=${JWT_ALGORITHM:-HS256}
+      - JWT_EXPIRES_MINUTES=${JWT_EXPIRES_MINUTES:-60}
+      - MONGO_URI=${MONGO_URI:-mongodb://novus:novus@mongo:27017/novus?authSource=admin}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - UPLOAD_SERVICE_URL=${UPLOAD_SERVICE_URL:-http://upload-service:8001}
+      - QUERY_SERVICE_URL=${QUERY_SERVICE_URL:-http://query-service:8002}
+      - COLLECTION_REGISTRY_URL=${COLLECTION_REGISTRY_URL:-http://collection-registry:8003}
+      - WEAVIATE_URL=${WEAVIATE_URL:-http://weaviate:8080}
+      - ARANGO_URL=${ARANGO_URL:-http://arangodb:8529}
+      - ARANGO_USERNAME=${ARANGO_USERNAME:-root}
+      - ARANGO_PASSWORD=${ARANGO_PASSWORD:-novus123}
+      - ARANGO_DATABASE=${ARANGO_DATABASE:-novus}
+    volumes:
+      - ./services/shared:/app/shared:ro
+      - ./.env:/app/.env:ro
+    depends_on:
+      redis:
+        condition: service_started
+      mongo:
+        condition: service_started
+      kafka:
+        condition: service_started
+      weaviate:
+        condition: service_started
+      arangodb:
+        condition: service_started
+    networks:
+      - novus-network
+
+  # Upload Service
+  upload-service:
+    build:
+      context: .
+      dockerfile: ./services/upload-service/Dockerfile
+    container_name: upload-service
+    ports:
+      - "8001:8001"
+    environment:
+      - PYTHONPATH=/app/llm_service:/app:/app/shared
+      - SERVICE_NAME=upload-service
+      - SERVICE_VERSION=1.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=INFO
+      - ENABLE_METRICS=true
+      - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      - MINIO_ENDPOINT=${MINIO_ENDPOINT:-minio:9000}
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin123}
+      - MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME:-documents}
+      - MINIO_SECURE=${MINIO_SECURE:-false}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - MAX_FILE_SIZE=${MAX_FILE_SIZE:-104857600}
+      - ALLOWED_EXTENSIONS=${ALLOWED_EXTENSIONS:-[".pdf"]}
+      - UPLOAD_TEMP_DIR=${UPLOAD_TEMP_DIR:-/tmp/uploads}
+      # LLM Service Configuration
+      - LLM_PROVIDER=${LLM_PROVIDER:-azure}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-hybrid}
+      - TOKEN_URL=${TOKEN_URL}
+      - CLIENT_ID=${CLIENT_ID}
+      - CLIENT_SECRET=${CLIENT_SECRET}
+      - AZURE_OPENAI_APP_KEY=${AZURE_OPENAI_APP_KEY}
+      - AZURE_USER_ID=${AZURE_USER_ID}
+      - AZURE_ENDPOINT=${AZURE_ENDPOINT}
+      - AZURE_API_VERSION=${AZURE_API_VERSION:-2023-08-01-preview}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    volumes:
+      - ./services/shared:/app/shared:ro
+      - ./services/llm-service/app:/app/llm_service:ro
+      - ./.env:/app/.env:ro
+      - upload_temp:/tmp/uploads
+    depends_on:
+      kafka:
+        condition: service_started
+      minio:
+        condition: service_started
+      redis:
+        condition: service_started
+    networks:
+      - novus-network
+
+  # PDF Processing Service - Optimized Version 2.0
+  pdf-processing-service:
+    build:
+      context: .
+      dockerfile: ./services/pdf-processing-service/Dockerfile
+    container_name: pdf-processing-service
+    # Add memory limits to prevent OOM kills
+    deploy:
+      resources:
+        limits:
+          memory: 6G  # Increased to 6GB for DocLing models
+          cpus: '4.0'
+        reservations:
+          memory: 4G
+          cpus: '2.0'
+    environment:
+      - PYTHONPATH=/app:/app/shared
+      - SERVICE_NAME=pdf-processing-service
+      - SERVICE_VERSION=2.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=INFO
+      
+      # Enhanced monitoring
+      - ENABLE_METRICS=true
+      - ENABLE_DETAILED_METRICS=true
+      - ENABLE_CORRELATION_LOGGING=true
+      - METRICS_PORT=8004
+      
+      # Optimized settings to prevent OOM (reduced workers, increased memory per worker)
+      - PROCESSING_MODE=sequential  # Changed to sequential to avoid process pool issues
+      - ENABLE_PARALLEL_PROCESSING=false  # Disabled parallel processing
+      - MAX_WORKERS=1  # Reduced to 1 worker
+      - DOCLING_PROCESS_WORKERS=1  # Reduced to 1 worker
+      - DOCLING_PAGES_PER_CHUNK=20  # Increased chunk size
+      - MEMORY_LIMIT_MB=5120  # Increased to 5GB
+      - WORKER_MEMORY_LIMIT_MB=4096  # Increased to 4GB per worker
+      - TORCH_NUM_THREADS=2  # Increased threads for single worker
+      - ENABLE_MEMORY_OPTIMIZATION=true
+      - ENABLE_CPU_OPTIMIZATION=true
+      - ENABLE_QUALITY_FILTERING=true
+      - PROCESSING_TIMEOUT=7200
+      - DOCLING_PROCESSING_TIMEOUT=3600
+      - WORKER_PROCESS_TIMEOUT=3600
+      
+      # Model caching and optimization (use persistent cache)
+      - TRANSFORMERS_CACHE=/tmp/model_cache
+      - HF_HOME=/tmp/model_cache
+      - PYTORCH_ENABLE_MPS_FALLBACK=1
+      - DOCLING_CACHE_DIR=/tmp/model_cache/docling
+      - TORCH_HOME=/tmp/model_cache/torch
+      
+      # Kafka consumer configuration for long-running tasks
+      - KAFKA_SESSION_TIMEOUT_MS=300000
+      - KAFKA_HEARTBEAT_INTERVAL_MS=30000
+      - KAFKA_MAX_POLL_INTERVAL_MS=3600000
+      
+      - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      - MINIO_ENDPOINT=${MINIO_ENDPOINT:-minio:9000}
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin123}
+      - MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME:-documents}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - ENABLE_OCR=false
+    ports:
+      - "8004:8004"  # Enhanced metrics port for optimized version
+    volumes:
+      - ./services/shared:/app/shared:ro
+      - ./.env:/app/.env:ro
+      - /tmp/processing:/tmp/processing
+      - model_cache:/tmp/model_cache
+    depends_on:
+      kafka:
+        condition: service_started
+      minio:
+        condition: service_started
+      redis:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - novus-network
+
+  # Embedding Service
+  embedding-service:
+    build:
+      context: .
+      dockerfile: ./services/embedding-service/Dockerfile
+    container_name: embedding-service
+    environment:
+      - PYTHONPATH=/app/llm-service:/app:/app/shared
+      - SERVICE_NAME=embedding-service
+      - SERVICE_VERSION=1.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=INFO
+      - ENABLE_METRICS=true
+      - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      
+      # OpenAI Configuration (if key present, will use OpenAI; if empty, will use local)
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_API_URL=${OPENAI_API_URL}
+      - OPENAI_TIMEOUT=${OPENAI_TIMEOUT:-30}
+      
+      # Embedding models configuration (consistent with query-service)
+      - PRIMARY_EMBEDDING_MODEL=text-embedding-3-small
+      - FALLBACK_EMBEDDING_MODEL=sentence-transformers/all-mpnet-base-v2
+      - TERTIARY_EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+      - ENABLE_LOCAL_FALLBACK=true  # Enable local fallback if OpenAI fails or no key
+      
+      # Embedding processing configuration
+      - EMBEDDING_BATCH_SIZE=${EMBEDDING_BATCH_SIZE:-32}
+      - ENABLE_EMBEDDING_CACHE=${ENABLE_EMBEDDING_CACHE:-true}
+      - ENABLE_DIMENSION_PROJECTION=${ENABLE_DIMENSION_PROJECTION:-true}
+      - TARGET_EMBEDDING_DIMENSION=${TARGET_EMBEDDING_DIMENSION:-1536}
+      
+      # Model cache directory with proper permissions (writable)
+      - TRANSFORMERS_CACHE=/tmp/model_cache
+      - HF_HOME=/tmp/model_cache
+      - SENTENCE_TRANSFORMERS_HOME=/tmp/model_cache
+      - LOCAL_MODEL_CACHE_DIR=/tmp/model_cache
+      
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+    volumes:
+      - ./services/shared:/app/shared:ro
+      - ./services/llm-service/app:/app/llm_service:ro
+      - ./.env:/app/.env:ro
+      - model_cache:/tmp/model_cache  # Persistent writable cache for models
+    depends_on:
+      kafka:
+        condition: service_started
+      redis:
+        condition: service_started
+    networks:
+      - novus-network
+
+  # Weaviate Manager Service
+  weaviate-manager:
+    build:
+      context: .
+      dockerfile: ./services/weaviate-manager/Dockerfile
+    container_name: weaviate-manager
+    environment:
+      - PYTHONPATH=/app:/app/shared
+      - SERVICE_NAME=weaviate-manager
+      - SERVICE_VERSION=1.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=INFO
+      - ENABLE_METRICS=true
+      - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      - WEAVIATE_URL=${WEAVIATE_URL:-http://weaviate:8080}
+      - WEAVIATE_TIMEOUT=${WEAVIATE_TIMEOUT:-30}
+      - WEAVIATE_BATCH_SIZE=${WEAVIATE_BATCH_SIZE:-100}
+      - WEAVIATE_MAX_RETRIES=${WEAVIATE_MAX_RETRIES:-3}
+      - COLLECTION_REGISTRY_URL=${COLLECTION_REGISTRY_URL:-http://collection-registry:8003}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - VECTOR_DIMENSIONS=${VECTOR_DIMENSIONS:-3072}
+      - HNSW_EF_CONSTRUCTION=${HNSW_EF_CONSTRUCTION:-200}
+      - HNSW_M=${HNSW_M:-16}
+      - INDEX_TYPE=${INDEX_TYPE:-hnsw}
+    volumes:
+      - ./services/shared:/app/shared:ro
+      - ./.env:/app/.env:ro
+    depends_on:
+      kafka:
+        condition: service_started
+      weaviate:
+        condition: service_started
+      redis:
+        condition: service_started
+      collection-registry:
+        condition: service_started
+    networks:
+      - novus-network
+
+  # ArangoDB Updater Service
+  # ArangoDB Updater Service
+  arangodb-updater:
+    build:
+      context: .
+      dockerfile: ./services/arangodb-updater/Dockerfile
+    container_name: arangodb-updater
+    environment:
+      - PYTHONPATH=/app:/app/shared
+      - SERVICE_NAME=arangodb-updater
+      - SERVICE_VERSION=1.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=INFO
+      - ENABLE_METRICS=true
+      - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      - ARANGO_URL=${ARANGO_URL:-http://arangodb:8529}
+      - ARANGO_USERNAME=${ARANGO_USERNAME:-root}
+      - ARANGO_PASSWORD=${ARANGO_PASSWORD:-novus123}
+      - ARANGO_DATABASE=${ARANGO_DATABASE:-novus}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+    volumes:
+      - ./services/shared:/app/shared:ro
+    depends_on:
+      kafka:
+        condition: service_started
+      arangodb:
+        condition: service_started
+      redis:
+        condition: service_started
+    networks:
+      - novus-network
+
+  # Collection Registry Service
+  collection-registry:
+    build:
+      context: .
+      dockerfile: ./services/collection-registry/Dockerfile
+    container_name: collection-registry
+    ports:
+      - "8003:8003"
+    environment:
+      - PYTHONPATH=/app:/app/shared
+      - SERVICE_NAME=collection-registry
+      - SERVICE_VERSION=1.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=INFO
+      - ENABLE_METRICS=true
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - MONGO_URI=${MONGO_URI:-mongodb://novus:novus@mongo:27017/novus?authSource=admin}
+      - WEAVIATE_URL=${WEAVIATE_URL:-http://weaviate:8080}
+      - COLLECTION_MAX_VERSIONS=${COLLECTION_MAX_VERSIONS:-10}
+      - COLLECTION_RETENTION_DAYS=${COLLECTION_RETENTION_DAYS:-365}
+      - COLLECTION_CLEANUP_ENABLED=${COLLECTION_CLEANUP_ENABLED:-true}
+    volumes:
+      - ./services/shared:/app/shared:ro
+      - ./.env:/app/.env:ro
+    depends_on:
+      redis:
+        condition: service_started
+      mongo:
+        condition: service_started
+      weaviate:
+        condition: service_started
+    networks:
+      - novus-network
+
+  # Query Service & Agent Orchestrator
+  query-service:
+    build:
+      context: .
+      dockerfile: ./services/query-service/Dockerfile
+    container_name: query-service
+    ports:
+      - "8002:8002"
+    environment:
+      - PYTHONPATH=/app/llm-service:/app:/app/shared
+      - SERVICE_NAME=query-service
+      - SERVICE_VERSION=1.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=DEBUG
+      - ENABLE_METRICS=true
+      - WEAVIATE_URL=${WEAVIATE_URL:-http://weaviate:8080}
+      - ARANGO_URL=${ARANGO_URL:-http://arangodb:8529}
+      - ARANGO_USERNAME=${ARANGO_USERNAME:-root}
+      - ARANGO_PASSWORD=${ARANGO_PASSWORD:-novus123}
+      - ARANGO_DATABASE=${ARANGO_DATABASE:-novus}
+      - OPENSEARCH_URL=${OPENSEARCH_URL:-http://opensearch:9200}
+      - COLLECTION_REGISTRY_URL=${COLLECTION_REGISTRY_URL:-http://collection-registry:8003}
+      
+      # OpenAI Configuration (if key present, will use OpenAI; if empty, will use local)
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_API_URL=${OPENAI_API_URL}
+      - PRIMARY_EMBEDDING_MODEL=text-embedding-3-small
+      - FALLBACK_EMBEDDING_MODEL=sentence-transformers/all-mpnet-base-v2
+      - TERTIARY_EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+      - ENABLE_LOCAL_FALLBACK=true
+      
+      # Embedding dimensions configuration
+      - ENABLE_DIMENSION_PROJECTION=true
+      - TARGET_EMBEDDING_DIMENSION=1536
+      
+      # Model cache directory with proper permissions (writable)
+      - TRANSFORMERS_CACHE=/tmp/model_cache
+      - HF_HOME=/tmp/model_cache
+      - SENTENCE_TRANSFORMERS_HOME=/tmp/model_cache
+      
+      - QUERY_TIMEOUT=${QUERY_TIMEOUT:-60}
+      - DEFAULT_TOP_K=${DEFAULT_TOP_K:-10}
+      - SIMILARITY_THRESHOLD=${SIMILARITY_THRESHOLD:-0.7}
+      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.1}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-2048}
+      
+      # LLM Service Configuration
+      - LLM_PROVIDER=${LLM_PROVIDER:-azure}
+      - EMBEDDING_PROVIDER=auto  # Auto: use OpenAI if key present, else local
+      - TOKEN_URL=${TOKEN_URL}
+      - CLIENT_ID=${CLIENT_ID}
+      - CLIENT_SECRET=${CLIENT_SECRET}
+      - AZURE_OPENAI_APP_KEY=${AZURE_OPENAI_APP_KEY}
+      - AZURE_USER_ID=${AZURE_USER_ID}
+      - AZURE_ENDPOINT=${AZURE_ENDPOINT}
+      - AZURE_API_VERSION=${AZURE_API_VERSION:-2023-08-01-preview}
+      - GRAPH_LLM_MODEL=${GRAPH_LLM_MODEL:-gpt-4}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+    volumes:
+      - ./services/shared:/app/shared:ro
+      - ./services/llm-service/app:/app/llm_service:ro
+      - ./.env:/app/.env:ro
+      - model_cache:/tmp/model_cache  # Persistent writable cache for models
+    depends_on:
+      weaviate:
+        condition: service_started
+      arangodb:
+        condition: service_started
+      collection-registry:
+        condition: service_started
+      redis:
+        condition: service_started
+    networks:
+      - novus-network
+
+  # Memory & Learning Service
+  memory-service:
+    build:
+      context: .
+      dockerfile: ./services/memory-service/Dockerfile
+    container_name: memory-service
+    environment:
+      - PYTHONPATH=/app:/app/shared
+      - SERVICE_NAME=memory-service
+      - SERVICE_VERSION=1.0.0
+      - ENVIRONMENT=docker
+      - LOG_LEVEL=INFO
+      - ENABLE_METRICS=true
+      - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      - KAFKA_FEEDBACK_TOPIC=${KAFKA_FEEDBACK_TOPIC:-feedback_events}
+      - KAFKA_CONVERSATION_TOPIC=${KAFKA_CONVERSATION_TOPIC:-conversation_events}
+      - KAFKA_CONSUMER_GROUP=${KAFKA_CONSUMER_GROUP:-memory-service}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - MONGO_URI=${MONGO_URI:-mongodb://novus:novus@mongo:27017/novus?authSource=admin}
+      - FEEDBACK_COLLECTION=${FEEDBACK_COLLECTION:-feedback}
+      - CONVERSATION_COLLECTION=${CONVERSATION_COLLECTION:-conversations}
+      - USER_PREFERENCES_COLLECTION=${USER_PREFERENCES_COLLECTION:-user_preferences}
+      - CONVERSATION_RETENTION_DAYS=${CONVERSATION_RETENTION_DAYS:-90}
+      - FEEDBACK_RETENTION_DAYS=${FEEDBACK_RETENTION_DAYS:-365}
+    volumes:
+      - ./services/shared:/app/shared:ro
+      - ./.env:/app/.env:ro
+    depends_on:
+      kafka:
+        condition: service_started
+      redis:
+        condition: service_started
+      mongo:
+        condition: service_started
+    networks:
+      - novus-network
+
+  # Monitoring Services
+  prometheus:
+    container_name: prometheus
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    networks:
+      - novus-network
+
+  grafana:
+    container_name: grafana
+    image: grafana/grafana:11.2.2
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/novus-essential-dashboard.json
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/dashboards/provider.yaml:/etc/grafana/provisioning/dashboards/provider.yaml:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+      - loki
+    networks:
+      - novus-network
+
+  # Jaeger for distributed tracing
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: jaeger
+    ports:
+      - "16686:16686"
+      - "14268:14268"
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    networks:
+      - novus-network
+
+  # # UI
+  novus-chat:
+    image: novus-chat-ui:v1.0
+    build:
+      context: ./novus-chatbot
+      dockerfile: Dockerfile
+    container_name: novus-chat-ui
+    ports:
+      - "4200:80"
+    restart: unless-stopped
+    networks:
+      - novus-network
+
+  # Logs Aggregation (Grafana Loki)
+  loki:
+    image: grafana/loki:2.9.8
+    container_name: loki
+    command: ["-config.file=/etc/loki/config/config.yml"]
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./monitoring/loki-config.yml:/etc/loki/config/config.yml:ro
+      - loki_data:/loki
+    networks:
+      - novus-network
+
+  promtail:
+    image: grafana/promtail:2.9.8
+    container_name: promtail
+    command: ["-config.file=/etc/promtail/config.yml"]
+    environment:
+      - HOSTNAME=${HOSTNAME:-novus-host}
+    volumes:
+      - ./monitoring/promtail.yml:/etc/promtail/config.yml:ro
+      - /var/log:/var/log:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
+    networks:
+      - novus-network
+
+volumes:
+  weaviate_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/weaviate
+      o: bind
+  arangodb_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/arangodb
+      o: bind
+  arangodb_apps:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/arangodb-apps
+      o: bind
+  opensearch_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/opensearch
+      o: bind
+  redis_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/redis
+      o: bind
+  mongo_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/mongo
+      o: bind
+  minio_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/minio
+      o: bind
+  upload_temp:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/upload-temp
+      o: bind
+  prometheus_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/prometheus
+      o: bind
+  grafana_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/grafana
+      o: bind
+  model_cache:
+    driver: local
+  loki_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${PWD}/data/loki
+      o: bind
+
+networks:
+  novus-network:
+    driver: bridge

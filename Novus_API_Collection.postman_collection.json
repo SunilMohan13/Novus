@@ -1,0 +1,782 @@
+{
+	"info": {
+		"_postman_id": "novus-rag-api-collection",
+		"name": "Novus RAG Platform API Collection",
+		"description": "Complete API collection for testing the Novus RAG platform with general test data",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "novus-platform"
+	},
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "{{access_token}}",
+				"type": "string"
+			}
+		]
+	},
+	"item": [
+		{
+			"name": "Authentication",
+			"item": [
+				{
+					"name": "Register User",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has message\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('message');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"{{test_user_email}}\",\n  \"password\": \"{{test_user_password}}\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/auth/register",
+							"host": ["{{base_url}}"],
+							"path": ["auth", "register"]
+						},
+						"description": "Register a new user account. Email must be unique and password must be at least 8 characters."
+					},
+					"response": []
+				},
+				{
+					"name": "Login User",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has access token\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('access_token');",
+									"    pm.environment.set(\"access_token\", jsonData.access_token);",
+									"});",
+									"",
+									"pm.test(\"Token type is Bearer\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.token_type).to.eql(\"Bearer\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"{{test_user_email}}\",\n  \"password\": \"{{test_user_password}}\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/auth/login",
+							"host": ["{{base_url}}"],
+							"path": ["auth", "login"]
+						},
+						"description": "Login with email and password to receive JWT access token. Token is automatically saved to environment variable."
+					},
+					"response": []
+				}
+			],
+			"description": "User authentication endpoints for registration and login"
+		},
+		{
+			"name": "Document Management",
+			"item": [
+				{
+					"name": "Upload Document",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200 or 201\", function () {",
+									"    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+									"});",
+									"",
+									"pm.test(\"Response has event_id\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('event_id');",
+									"    pm.environment.set(\"last_event_id\", jsonData.event_id);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "formdata",
+							"formdata": [
+								{
+									"key": "file",
+									"type": "file",
+									"src": [],
+									"description": "PDF file to upload"
+								},
+								{
+									"key": "tenant_id",
+									"value": "{{tenant_id}}",
+									"type": "text"
+								},
+								{
+									"key": "topic",
+									"value": "{{test_topic}}",
+									"type": "text"
+								},
+								{
+									"key": "device",
+									"value": "{{test_device}}",
+									"type": "text"
+								}
+							]
+						},
+						"url": {
+							"raw": "{{base_url}}/upload",
+							"host": ["{{base_url}}"],
+							"path": ["upload"]
+						},
+						"description": "Upload a PDF document for processing. The document will be processed asynchronously through the ingestion pipeline."
+					},
+					"response": []
+				},
+				{
+					"name": "Check Upload Status",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has status\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('status');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/status?event_id={{last_event_id}}",
+							"host": ["{{base_url}}"],
+							"path": ["status"],
+							"query": [
+								{
+									"key": "event_id",
+									"value": "{{last_event_id}}"
+								}
+							]
+						},
+						"description": "Check the processing status of an uploaded document using the event_id"
+					},
+					"response": []
+				}
+			],
+			"description": "Document upload and management endpoints"
+		},
+		{
+			"name": "Query & Search",
+			"item": [
+				{
+					"name": "Query Documents (Standard)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has results\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('results');",
+									"});",
+									"",
+									"pm.test(\"Response has synthesis\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('synthesis');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"{{test_query}}\",\n  \"tenant_id\": \"{{tenant_id}}\",\n  \"top_k\": 5,\n  \"synthesize\": true,\n  \"use_graph\": true\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/query",
+							"host": ["{{base_url}}"],
+							"path": ["query"]
+						},
+						"description": "Query the RAG system with semantic search. Returns relevant document chunks and AI-generated synthesis."
+					},
+					"response": []
+				},
+				{
+					"name": "Query Documents (Streaming)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Content-Type is text/event-stream\", function () {",
+									"    pm.response.to.have.header(\"Content-Type\", \"text/event-stream\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"{{test_query}}\",\n  \"tenant_id\": \"{{tenant_id}}\",\n  \"top_k\": 5,\n  \"synthesize\": true,\n  \"use_graph\": true\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/query/stream",
+							"host": ["{{base_url}}"],
+							"path": ["query", "stream"]
+						},
+						"description": "Query with Server-Sent Events (SSE) streaming for real-time synthesis response"
+					},
+					"response": []
+				},
+				{
+					"name": "Query with Filters",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has results\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('results');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"{{test_query}}\",\n  \"tenant_id\": \"{{tenant_id}}\",\n  \"top_k\": 10,\n  \"synthesize\": true,\n  \"use_graph\": true,\n  \"filters\": {\n    \"topic\": \"{{test_topic}}\",\n    \"device\": \"{{test_device}}\"\n  },\n  \"similarity_threshold\": 0.7\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/query",
+							"host": ["{{base_url}}"],
+							"path": ["query"]
+						},
+						"description": "Query with metadata filters (topic, device) and similarity threshold"
+					},
+					"response": []
+				}
+			],
+			"description": "Query and search endpoints for RAG retrieval"
+		},
+		{
+			"name": "Data Sources",
+			"item": [
+				{
+					"name": "Get Data Sources Info",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has weaviate info\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('weaviate');",
+									"});",
+									"",
+									"pm.test(\"Response has arangodb info\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('arangodb');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/datasources",
+							"host": ["{{base_url}}"],
+							"path": ["datasources"]
+						},
+						"description": "Get information about vector database (Weaviate) and graph database (ArangoDB)"
+					},
+					"response": []
+				},
+				{
+					"name": "Weaviate Health",
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/weaviate/health",
+							"host": ["{{base_url}}"],
+							"path": ["weaviate", "health"]
+						},
+						"description": "Check Weaviate vector database health status"
+					},
+					"response": []
+				},
+				{
+					"name": "Weaviate Status",
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/weaviate/status",
+							"host": ["{{base_url}}"],
+							"path": ["weaviate", "status"]
+						},
+						"description": "Get detailed Weaviate status including collections and object counts"
+					},
+					"response": []
+				}
+			],
+			"description": "Data source inspection and health check endpoints"
+		},
+		{
+			"name": "Query History",
+			"item": [
+				{
+					"name": "Get Query History",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response is an array\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.be.an('array');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{access_token}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/history?limit=10",
+							"host": ["{{base_url}}"],
+							"path": ["history"],
+							"query": [
+								{
+									"key": "limit",
+									"value": "10"
+								}
+							]
+						},
+						"description": "Get user's query history with optional limit parameter"
+					},
+					"response": []
+				}
+			],
+			"description": "Query history endpoints for retrieving past queries"
+		},
+		{
+			"name": "System Health",
+			"item": [
+				{
+					"name": "API Gateway Health",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has status\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('status');",
+									"    pm.expect(jsonData.status).to.eql('healthy');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/health",
+							"host": ["{{base_url}}"],
+							"path": ["health"]
+						},
+						"description": "Check API Gateway health status (no authentication required)"
+					},
+					"response": []
+				},
+				{
+					"name": "Prometheus Metrics",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/metrics",
+							"host": ["{{base_url}}"],
+							"path": ["metrics"]
+						},
+						"description": "Get Prometheus metrics from API Gateway (no authentication required)"
+					},
+					"response": []
+				}
+			],
+			"description": "System health and monitoring endpoints"
+		},
+		{
+			"name": "Collection Registry",
+			"item": [
+				{
+					"name": "Create Collection",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200 or 201\", function () {",
+									"    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+									"});",
+									"",
+									"pm.test(\"Response has collection_id\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('collection_id');",
+									"    pm.environment.set(\"test_collection_id\", jsonData.collection_id);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"logical_name\": \"{{test_collection_name}}\",\n  \"tenant_id\": \"{{tenant_id}}\",\n  \"description\": \"Test collection for general documents\",\n  \"metadata\": {\n    \"category\": \"general\",\n    \"created_by\": \"test_user\"\n  }\n}"
+						},
+						"url": {
+							"raw": "{{collection_registry_url}}/collections",
+							"host": ["{{collection_registry_url}}"],
+							"path": ["collections"]
+						},
+						"description": "Create a new collection in the registry"
+					},
+					"response": []
+				},
+				{
+					"name": "Get Collection",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{collection_registry_url}}/collections/{{test_collection_id}}",
+							"host": ["{{collection_registry_url}}"],
+							"path": ["collections", "{{test_collection_id}}"]
+						},
+						"description": "Get collection details by ID"
+					},
+					"response": []
+				},
+				{
+					"name": "List Collections",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{collection_registry_url}}/collections?tenant_id={{tenant_id}}",
+							"host": ["{{collection_registry_url}}"],
+							"path": ["collections"],
+							"query": [
+								{
+									"key": "tenant_id",
+									"value": "{{tenant_id}}"
+								}
+							]
+						},
+						"description": "List all collections for a tenant"
+					},
+					"response": []
+				}
+			],
+			"description": "Collection registry management endpoints"
+		},
+		{
+			"name": "Memory Service",
+			"item": [
+				{
+					"name": "Submit Feedback",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query_id\": \"{{last_query_id}}\",\n  \"user_id\": \"{{test_user_email}}\",\n  \"rating\": 5,\n  \"feedback_text\": \"Great response, very helpful!\",\n  \"feedback_type\": \"positive\"\n}"
+						},
+						"url": {
+							"raw": "{{memory_service_url}}/feedback",
+							"host": ["{{memory_service_url}}"],
+							"path": ["feedback"]
+						},
+						"description": "Submit feedback for a query response"
+					},
+					"response": []
+				},
+				{
+					"name": "Get Conversation History",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{memory_service_url}}/conversations?user_id={{test_user_email}}&limit=10",
+							"host": ["{{memory_service_url}}"],
+							"path": ["conversations"],
+							"query": [
+								{
+									"key": "user_id",
+									"value": "{{test_user_email}}"
+								},
+								{
+									"key": "limit",
+									"value": "10"
+								}
+							]
+						},
+						"description": "Get conversation history for a user"
+					},
+					"response": []
+				}
+			],
+			"description": "Memory service endpoints for feedback and conversation management"
+		}
+	],
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					""
+				]
+			}
+		},
+		{
+			"listen": "test",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					""
+				]
+			}
+		}
+	],
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "http://localhost:8000",
+			"type": "string"
+		},
+		{
+			"key": "collection_registry_url",
+			"value": "http://localhost:8003",
+			"type": "string"
+		},
+		{
+			"key": "memory_service_url",
+			"value": "http://localhost:8005",
+			"type": "string"
+		}
+	]
+}
+

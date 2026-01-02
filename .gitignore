@@ -1,0 +1,376 @@
+# Data Directory (Persistent Storage)
+data/
+data/*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+*.manifest
+*.spec
+
+# Virtual Environments
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+.venv/
+.virtualenv/
+
+# PyCharm
+.idea/
+*.iml
+.idea/*
+
+# VS Code
+.vscode/
+*.code-workspace
+.history/
+
+# Cursor
+.cursor/
+
+# Environment Variables
+.env
+.env.local
+.env.*.local
+*.env
+.envrc
+
+# Docker
+*.log
+docker-compose.override.yml
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+
+# Notes and scratch files
+notes.txt
+**/notes.txt
+*.notes
+scratch.*
+
+# OS Files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+*.swp
+*.swo
+*~
+.fuse_hidden*
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
+
+# Models
+models/
+*.pkl
+*.h5
+*.pb
+*.onnx
+*.bin
+*.pt
+*.pth
+*.safetensors
+
+# Database Files
+*.db
+*.sqlite
+*.sqlite3
+*.rdb
+dump.rdb
+
+# Temporary Files
+tmp/
+temp/
+*.tmp
+*.temp
+.cache/
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# Upload and Processing
+upload-temp/
+uploads/
+processed/
+
+# Node modules (for any Node.js components)
+node_modules/
+package-lock.json
+yarn.lock
+
+# Angular (for novus-chatbot)
+.angular/
+dist/
+out-tsc/
+
+# MinIO/Object Storage
+.minio.sys/
+
+# Redis
+*.rdb
+appendonly.aof
+
+# MongoDB
+*.wt
+*.turtle
+*.lock
+WiredTiger*
+
+# OpenSearch/Elasticsearch
+opensearch/
+elasticsearch/
+
+# ArangoDB
+*.sst
+
+# Kafka
+kafka-logs/
+zookeeper/
+
+# Secrets and Keys
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.jks
+secrets/
+credentials/
+
+# API Keys and Tokens (extra caution)
+*api_key*
+*apikey*
+*secret*
+*token*
+*password*
+# But allow these documentation/config files
+!*.example
+!*_example.*
+!env.example
+!.env.example
+
+# Test Coverage
+coverage/
+.nyc_output/
+*.cover
+*.py,cover
+.hypothesis/
+
+# Backup Files
+*.bak
+*.backup
+*.old
+*_backup
+*_old
+
+# Archives
+*.zip
+*.tar
+*.gz
+*.rar
+*.7z
+
+# Large Files
+*.iso
+*.dmg
+*.exe
+*.msi
+
+# PDF Test Files (optional - uncomment if you don't want test PDFs in git)
+# *.pdf
+
+# Documentation Build
+docs/_build/
+site/
+
+# MacOS
+.AppleDouble
+.LSOverride
+Icon
+.DocumentRevisions-V100
+.fseventsd
+.TemporaryItems
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+
+# Windows
+desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+.directory
+.Trash-*
+
+# IDEs
+*.sublime-project
+*.sublime-workspace
+.project
+.classpath
+.c9/
+*.launch
+.settings/
+*.tmproj
+*.tmproject
+.vim/
+
+# Compiled Source
+*.com
+*.class
+*.dll
+*.o
+*.pyc
+*.pyo
+
+# JetBrains IDEs
+.idea/
+*.iws
+*.ipr
+out/
+
+# Emacs
+*~
+\#*\#
+/.emacs.desktop
+/.emacs.desktop.lock
+*.elc
+auto-save-list
+tramp
+
+# Vim
+[._]*.s[a-v][a-z]
+[._]*.sw[a-p]
+[._]s[a-rt-v][a-z]
+[._]ss[a-gi-z]
+[._]sw[a-p]
+Session.vim
+.netrwhist
+
+# Local Development
+.local/
+local/
+*.local
+
+# CI/CD
+.github/workflows/*.secret
+.gitlab-ci-local/
+
+# Terraform (if used)
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+
+# Ansible (if used)
+*.retry
+
+# Certificates (Development)
+certs/
+certificates/
+
+# Performance Test Results
+benchmark/
+performance/
+load-test-results/
+
+# Profiling
+*.prof
+*.lprof
+
+# Memory Dumps
+*.dump
+*.mem
+
+# Core Dumps
+core
+core.*
+
+# Generated Documentation
+api-docs/
+swagger-ui/
+
+# Build Artifacts
+*.build
+.build/
+target/
+
+# Package Manager
+poetry.lock
+Pipfile.lock
+pdm.lock
+
+# MyPy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Pyre
+.pyre/
+
+# pytype
+.pytype/
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# SageMath
+*.sage.py
+
+# Spyder
+.spyderproject
+.spyproject
+
+# Rope
+.ropeproject
+
+# mkdocs
+/site
+
+# Azure
+.azure/
+
+# AWS
+.aws/
+
+# GCP
+.gcloud/
+.config/gcloud/
+

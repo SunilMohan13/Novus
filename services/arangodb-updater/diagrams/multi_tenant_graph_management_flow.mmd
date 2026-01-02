@@ -1,0 +1,23 @@
+flowchart TD
+    A[Embedding Event Input] --> B[Extract Tenant Info]
+    B --> C{Tenant Configured?}
+    
+    C -->|Yes| D[Get Tenant Graph Config]
+    C -->|No| E[Use Default Graph]
+    
+    D --> F[Validate Tenant Collections]
+    E --> F
+    
+    F --> G{Collections Exist?}
+    G -->|Yes| H[Use Existing Collections]
+    G -->|No| I[Create Tenant Collections]
+    
+    I --> J[Initialize Graph Schema]
+    J --> H
+    
+    H --> K[Process Entities]
+    K --> L[Create Relationships]
+    L --> M[Update Graph Metadata]
+    
+    M --> N[Validate Graph Consistency]
+    N --> O[Return Processing Results]

@@ -1,0 +1,56 @@
+graph TB
+    subgraph "Input Layer"
+        KC[Kafka Consumer<br/>Event Processing]
+        API[REST API<br/>Direct Access]
+    end
+    
+    subgraph "Processing Layer"
+        MW[Memory Worker<br/>Event Orchestrator]
+        FM[Feedback Manager<br/>Feedback Processing]
+        CM[Conversation Manager<br/>Context Management]
+        PM[Preference Manager<br/>User Profiling]
+    end
+    
+    subgraph "Analytics Layer"
+        SA[Sentiment Analysis<br/>Feedback Analysis]
+        BA[Behavioral Analytics<br/>Pattern Recognition]
+        QA[Quality Analytics<br/>Performance Metrics]
+        PA[Predictive Analytics<br/>Trend Forecasting]
+    end
+    
+    subgraph "Storage Layer"
+        MongoDB[MongoDB<br/>Persistent Storage]
+        Redis[Redis Cache<br/>Session Management]
+        FS[File Storage<br/>Large Data Objects]
+    end
+    
+    subgraph "Monitoring Layer"
+        Metrics[Prometheus Metrics]
+        Logging[Structured Logging]
+        Health[Health Checks]
+        Alerts[Alert Management]
+    end
+    
+    KC --> MW
+    API --> MW
+    MW --> FM
+    MW --> CM
+    MW --> PM
+    
+    FM --> SA
+    CM --> BA
+    PM --> QA
+    SA --> PA
+    
+    FM --> MongoDB
+    CM --> MongoDB
+    PM --> MongoDB
+    
+    MW --> Redis
+    CM --> Redis
+    PM --> Redis
+    
+    MW --> Metrics
+    MW --> Logging
+    MW --> Health
+    PA --> Alerts

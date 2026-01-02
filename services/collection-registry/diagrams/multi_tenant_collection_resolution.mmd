@@ -1,0 +1,23 @@
+flowchart TD
+    A[Resolution Request] --> B[Extract Tenant ID]
+    B --> C[Check Cache]
+    C --> D{Cache Hit?}
+    
+    D -->|Yes| E[Validate Cache Entry]
+    D -->|No| F[Query Database]
+    
+    E --> G{Cache Valid?}
+    G -->|Yes| H[Return Cached Result]
+    G -->|No| F
+    
+    F --> I[Apply Tenant Filters]
+    I --> J[Query Collection Metadata]
+    J --> K[Query Active Version]
+    K --> L[Build Resolution Response]
+    
+    L --> M[Cache Result]
+    M --> N[Return Resolution]
+    
+    H --> O[Update Access Statistics]
+    N --> O
+    O --> P[Log Resolution Event]

@@ -1,0 +1,51 @@
+sequenceDiagram
+    %% Participants
+    participant Client as Client (User)
+    participant Gateway as API Gateway
+    participant Upload as Upload Service
+    participant Storage as MinIO Object Storage
+    participant Queue as Kafka (Event Bus)
+    participant PDF as PDF Processor
+    participant Embed as Embedding Service
+    participant Cache as Redis (Embedding Cache)
+    participant Vector as Vector DB Manager (Weaviate)
+    participant Graph as Graph DB Updater (ArangoDB)
+
+    %% Upload flow
+    Client->>Gateway: POST /upload (Document)
+    Gateway->>Upload: Forward request
+    Upload->>Storage: Store raw file
+    Upload-->>Queue: 🔔 Publish <upload_event>
+
+    Note over Queue,PDF: Event-driven pipeline begins
+
+    %% PDF processing
+    Queue-->>PDF: Consume <upload_event>
+    PDF->>Storage: Retrieve file
+    PDF->>PDF: Extract text + chunk
+    PDF-->>Queue: 🔔 Publish <chunk_events>
+
+    %% Embedding generation
+    Queue-->>Embed: Consume <chunk_events>
+    Embed->>Cache: Check for cached embeddings
+    alt Cache miss
+        Embed->>Embed: Generate new embeddings
+        Embed->>Cache: Store in cache
+    else Cache hit
+        Embed->>Embed: Reuse cached embeddings
+    end
+    Embed-->>Queue: 🔔 Publish <embedding_events>
+
+    %% Parallel consumers
+    par Store in Vector DB
+        Queue-->>Vector: Consume <embedding_events>
+        Vector->>Vector: Index vectors + metadata
+    and Update Knowledge Graph
+        Queue-->>Graph: Consume <embedding_events>
+        Graph->>Graph: Extract entities + relations
+    end
+
+    %% Completion
+    Vector-->>Gateway: ✅ Vectors stored
+    Graph-->>Gateway: ✅ Graph updated
+    Gateway-->>Client: Ingestion successful

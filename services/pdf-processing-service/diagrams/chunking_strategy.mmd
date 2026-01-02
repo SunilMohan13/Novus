@@ -1,0 +1,24 @@
+flowchart TD
+    DOC[PDF Document] --> PAGES[Extract Pages]
+    PAGES --> STRUCTURE[Analyze Structure]
+    
+    STRUCTURE --> SECTIONS[Identify Sections]
+    SECTIONS --> HEADERS[Extract Headers]
+    SECTIONS --> CONTENT[Extract Content]
+    
+    HEADERS --> HIERARCHY[Build Hierarchy]
+    CONTENT --> SEMANTIC[Semantic Analysis]
+    
+    HIERARCHY --> CHUNKS[Generate Chunks]
+    SEMANTIC --> CHUNKS
+    
+    CHUNKS --> OVERLAP[Add Overlap]
+    OVERLAP --> VALIDATE{Validate Size}
+    
+    VALIDATE -->|Too Large| SPLIT[Split Further]
+    VALIDATE -->|Too Small| MERGE[Merge with Adjacent]
+    VALIDATE -->|Perfect| FINAL[Final Chunks]
+    
+    SPLIT --> OVERLAP
+    MERGE --> OVERLAP
+    FINAL --> SUMMARIES[Generate Summaries]

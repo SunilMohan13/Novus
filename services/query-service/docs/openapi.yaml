@@ -1,0 +1,55 @@
+openapi: 3.0.3
+info:
+  title: Query Service API
+  version: 1.0.0
+  description: |
+    Orchestrates retrieval across Weaviate (vector), OpenSearch (sparse) and ArangoDB (graph),
+    fusing and reranking results before returning synthesized answers.
+servers:
+  - url: http://localhost:8002
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: Service healthy
+  /query:
+    post:
+      summary: Query RAG system
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueryRequest'
+      responses:
+        '200':
+          description: Query results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  answers:
+                    type: array
+                    items:
+                      type: object
+                  provenance:
+                    type: object
+components:
+  schemas:
+    QueryRequest:
+      type: object
+      properties:
+        query:
+          type: string
+        tenant_id:
+          type: string
+        filters:
+          type: object
+          additionalProperties: true
+        top_k:
+          type: integer
+      required: [query, tenant_id]
+

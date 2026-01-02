@@ -1,0 +1,22 @@
+flowchart TD
+    A[Query Input] --> B[Query Understanding Agent]
+    B --> C{Query Complexity?}
+    
+    C -->|Simple| D[Direct Vector Search]
+    C -->|Complex| E[Multi-Agent Pipeline]
+    
+    E --> F[Content Type Router]
+    F --> G[Graph Augmented Retrieval]
+    G --> H[Multimodal Retrieval]
+    H --> I[Semantic Reranker]
+    I --> J[Context Assembler]
+    
+    D --> K[Results Compilation]
+    J --> K
+    
+    K --> L{Synthesize Response?}
+    L -->|Yes| M[LLM Synthesis]
+    L -->|No| N[Return Raw Results]
+    
+    M --> O[Final Response]
+    N --> O

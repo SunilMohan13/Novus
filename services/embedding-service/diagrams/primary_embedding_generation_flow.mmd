@@ -1,0 +1,35 @@
+sequenceDiagram
+    participant PDF as PDF Processing Service
+    participant Kafka as Kafka Broker
+    participant ES as Embedding Service
+    participant Redis as Redis Cache
+    participant OpenAI as OpenAI API
+    participant Local as Local Models
+    participant WM as Weaviate Manager
+
+    PDF->>Kafka: Publish chunk_events
+    Kafka->>ES: Consume chunk batch
+    ES->>ES: Validate and preprocess chunks
+    ES->>ES: Group chunks by content type
+    
+    loop For each content type group
+        ES->>Redis: Check embedding cache
+        alt Cache Hit
+            Redis-->>ES: Return cached embeddings
+        else Cache Miss
+            ES->>ES: Select optimal model for content type
+            alt OpenAI Model
+                ES->>OpenAI: Generate embeddings (batch)
+                OpenAI-->>ES: Return 3072d embeddings
+            else Local Model
+                ES->>Local: Generate embeddings (batch)
+                Local-->>ES: Return 384d embeddings
+            end
+            ES->>Redis: Cache new embeddings
+        end
+    end
+    
+    ES->>ES: Validate embedding quality
+    ES->>ES: Combine all embeddings
+    ES->>Kafka: Publish embedding_events
+    Kafka->>WM: Forward to Weaviate Manager

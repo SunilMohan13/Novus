@@ -1,0 +1,21 @@
+flowchart TD
+    A[New Collection Request] --> B[Analyze Content Type]
+    B --> C{Content Type?}
+    
+    C -->|Technical| D[High Precision Config]
+    C -->|General| E[Balanced Config]
+    C -->|Large Scale| F[High Throughput Config]
+    
+    D --> G[ef_construction: 200<br/>ef_search: 100<br/>max_connections: 64]
+    E --> H[ef_construction: 128<br/>ef_search: 50<br/>max_connections: 32]
+    F --> I[ef_construction: 100<br/>ef_search: 30<br/>max_connections: 16]
+    
+    G --> J[Create HNSW Index]
+    H --> J
+    I --> J
+    
+    J --> K[Validate Performance]
+    K --> L{Performance OK?}
+    L -->|Yes| M[Activate Collection]
+    L -->|No| N[Adjust Parameters]
+    N --> J

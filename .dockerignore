@@ -1,0 +1,186 @@
+# Data Directory (Not needed in Docker images)
+data/
+data/*
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual Environments
+venv/
+env/
+ENV/
+.venv/
+.virtualenv/
+
+# Node
+node_modules/
+npm-debug.log
+yarn-error.log
+package-lock.json
+yarn.lock
+
+# IDEs
+.idea/
+.vscode/
+.cursor/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+*.swp
+
+# Environment Files (Will be provided at runtime)
+.env
+.env.*
+*.env
+
+# Documentation
+*.md
+README*
+CHANGELOG*
+LICENSE*
+docs/
+documentation/
+diagrams/
+
+# Tests
+tests/
+test/
+*.test.js
+*.spec.js
+*.test.py
+*.spec.py
+.pytest_cache/
+.coverage
+htmlcov/
+
+# CI/CD
+.github/
+.gitlab-ci.yml
+.travis.yml
+.circleci/
+Jenkinsfile
+
+# Docker
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+
+# Monitoring
+monitoring/
+grafana/
+prometheus/
+loki/
+pushgateway/
+
+# Logs
+logs/
+*.log
+
+# Temporary Files
+tmp/
+temp/
+*.tmp
+*.temp
+.cache/
+upload-temp/
+
+# Database Files (Not needed in images)
+*.db
+*.sqlite
+*.sqlite3
+*.wt
+*.rdb
+
+# Models (Unless specifically needed)
+models/
+*.pkl
+*.h5
+*.pb
+*.onnx
+
+# Archives
+*.zip
+*.tar
+*.gz
+*.rar
+*.7z
+
+# Images (Unless needed for the service)
+images/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.svg
+*.ico
+
+# Postman Collections
+*.postman_collection.json
+*.postman_environment.json
+
+# Scripts (Unless needed in container)
+scripts/
+*.sh
+# But allow entrypoint scripts
+!entrypoint.sh
+!docker-entrypoint.sh
+!start.sh
+
+# Angular Build (for chat UI)
+.angular/
+out-tsc/
+
+# Backup Files
+*.bak
+*.backup
+*.old
+
+# Certificates (Will be mounted or provided at runtime)
+*.pem
+*.key
+*.crt
+*.cer
+
+# MinIO
+.minio.sys/
+
+# Development Tools
+.editorconfig
+.prettierrc
+.eslintrc*
+.pylintrc
+pyproject.toml
+setup.cfg
+tox.ini
+
+# Large Media
+*.iso
+*.dmg
+*.exe
+*.msi
+
+# Jupyter
+*.ipynb
+.ipynb_checkpoints/
+
+# Coverage
+coverage/
+.nyc_output/
+

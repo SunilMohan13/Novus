@@ -1,0 +1,50 @@
+sequenceDiagram
+    %% Participants
+    participant Client as Client (User)
+    participant Gateway as API Gateway
+    participant Query as Query Service
+    participant Router as Router Agent
+    participant Vector as Vector Retrieval (Semantic Search)
+    participant Sparse as Sparse Retrieval (BM25/Keyword)
+    participant Graph as Graph Retrieval (Knowledge Graph)
+    participant Fusion as Fusion & Rerank Agent
+    participant Synthesis as Synthesis Agent
+    participant LLM as Language Model
+
+    %% Query initiation
+    Client->>Gateway: Submit query
+    Gateway->>Query: Forward request
+    Query->>Router: Analyze query
+    Router->>Router: Generate retrieval plan
+
+    %% Retrieval
+    par Parallel Retrieval
+        Router->>Vector: Perform semantic search
+        Vector->>Vector: Vector similarity scoring
+    and
+        Router->>Sparse: Perform keyword search
+        Sparse->>Sparse: BM25 scoring
+    and
+        Router->>Graph: Perform graph traversal
+        Graph->>Graph: Multi-hop reasoning
+    end
+
+    %% Return results
+    Vector-->>Fusion: 🔎 <vector_results>
+    Sparse-->>Fusion: 📑 <sparse_results>
+    Graph-->>Fusion: 🌐 <graph_results>
+
+    %% Fusion + synthesis
+    Fusion->>Fusion: Combine & rerank all candidates
+    Fusion->>Synthesis: Ranked knowledge set
+    Synthesis->>LLM: Request grounded answer
+    LLM->>Synthesis: Generated response + citations
+
+    %% Final delivery
+    Synthesis-->>Query: Final answer (grounded)
+    Query-->>Gateway: Response package
+    Gateway-->>Client: ✅ Answer with sources
+
+    %% Notes
+    Note over Router,Graph: Router decides retrieval strategy (hybrid search)
+    Note over Fusion,Synthesis: Fusion maximizes relevance → Synthesis ensures coherence

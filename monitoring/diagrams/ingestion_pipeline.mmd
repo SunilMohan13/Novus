@@ -1,0 +1,43 @@
+sequenceDiagram
+    %% Participants
+    participant Client as Client (User)
+    participant API as API Gateway
+    participant Upload as Upload Service
+    participant MinIO as Object Storage (MinIO)
+    participant Kafka as Kafka (Event Bus)
+    participant PDF as PDF Processor
+    participant Embed as Embedding Service
+    participant Weaviate as Vector DB (Weaviate)
+    participant Arango as Graph DB (ArangoDB)
+
+    %% Upload flow
+    Client->>API: POST /upload (PDF file)
+    API->>Upload: Forward upload request
+    Upload->>MinIO: Store PDF file
+    Upload-->>Kafka: 🔔 Publish <upload_event>
+
+    Note over Kafka,PDF: Event-driven pipeline begins
+
+    %% PDF Processing
+    Kafka-->>PDF: Consume <upload_event>
+    PDF->>MinIO: Retrieve file
+    PDF->>PDF: Extract text + split into chunks
+    PDF-->>Kafka: 🔔 Publish <chunk_events>
+
+    %% Embedding Processing
+    Kafka-->>Embed: Consume <chunk_events>
+    Embed->>Embed: Generate vector embeddings
+    Embed-->>Kafka: 🔔 Publish <embedding_events>
+
+    %% Parallel downstream consumers
+    par Store vectors in Vector DB
+        Kafka-->>Weaviate: Consume <embedding_events>
+        Weaviate->>Weaviate: Index embeddings for semantic search
+    and Update Knowledge Graph
+        Kafka-->>Arango: Consume <embedding_events>
+        Arango->>Arango: Update knowledge graph with entities + relations
+    end
+
+    %% Notes
+    Note over Weaviate: Supports semantic search & retrieval
+    Note over Arango: Maintains entity relationships for graph queries

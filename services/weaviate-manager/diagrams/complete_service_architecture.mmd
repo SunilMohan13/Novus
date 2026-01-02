@@ -1,0 +1,45 @@
+graph TB
+    subgraph "Input Layer"
+        KC[Kafka Consumer<br/>embedding_events]
+        ST[Status Tracker<br/>Progress Updates]
+    end
+    
+    subgraph "Processing Layer"
+        WW[Weaviate Worker<br/>Event Orchestrator]
+        CR[Collection Resolver<br/>Multi-Tenant Routing]
+        VI[Vector Indexer<br/>Batch Processor]
+    end
+    
+    subgraph "Management Layer"
+        WM[Weaviate Manager<br/>Database Operations]
+        SM[Schema Manager<br/>Dynamic Schemas]
+        BM[Batch Manager<br/>Optimization Engine]
+    end
+    
+    subgraph "Database Layer"
+        WV[Weaviate Database<br/>Vector Storage]
+        RC[Redis Cache<br/>Metadata Cache]
+        CRS[Collection Registry<br/>Service Discovery]
+    end
+    
+    subgraph "Monitoring Layer"
+        PM[Prometheus Metrics]
+        HC[Health Checks]
+        LOG[Structured Logging]
+    end
+    
+    KC --> WW
+    WW --> CR
+    CR --> VI
+    VI --> WM
+    WM --> SM
+    WM --> BM
+    
+    WM --> WV
+    CR --> RC
+    CR --> CRS
+    
+    WW --> ST
+    WW --> PM
+    WW --> HC
+    WW --> LOG

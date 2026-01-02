@@ -1,0 +1,38 @@
+sequenceDiagram
+    participant Client as Client
+    participant Gateway as API Gateway  
+    participant Query as Query Service
+    participant Router as Router Agent
+    participant Vector as Vector Search
+    participant Sparse as Sparse Search
+    participant Graph as Graph Traversal
+    participant Fusion as Fusion Agent
+    participant LLM as GPT-4
+    
+    Client->>Gateway: Submit query
+    Gateway->>Query: Forward authenticated request
+    Query->>Router: Analyze & plan
+    Router->>Router: Generate retrieval strategy
+    
+    par Parallel Retrieval
+        Router->>Vector: Semantic search (Weaviate)
+        Vector->>Vector: HNSW similarity scoring
+    and
+        Router->>Sparse: Keyword search (OpenSearch)  
+        Sparse->>Sparse: BM25 + boolean queries
+    and
+        Router->>Graph: Graph traversal (ArangoDB)
+        Graph->>Graph: Multi-hop reasoning
+    end
+    
+    Vector-->>Fusion: Vector results + scores
+    Sparse-->>Fusion: Sparse results + scores  
+    Graph-->>Fusion: Graph context + paths
+    
+    Fusion->>Fusion: Combine, rerank, diversify
+    Fusion->>LLM: Assembled context + query
+    LLM->>Fusion: Generated response + citations
+    
+    Fusion-->>Query: Final answer package
+    Query-->>Gateway: Response with metadata
+    Gateway-->>Client: Complete answer with sources

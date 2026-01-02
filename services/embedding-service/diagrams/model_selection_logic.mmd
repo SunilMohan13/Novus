@@ -1,0 +1,25 @@
+flowchart TD
+    A[Content Analysis] --> B{Content Type?}
+    
+    B -->|Technical| C[Technical Content Processing]
+    B -->|Structured| D[Structured Data Processing]
+    B -->|Code| E[Code Content Processing]
+    B -->|General| F[Standard Text Processing]
+    
+    C --> G{Model Available?}
+    D --> H{Model Available?}
+    E --> G
+    F --> G
+    
+    G -->|OpenAI Available| I[Use text-embedding-3-large]
+    G -->|OpenAI Unavailable| J[Use Local Model]
+    H -->|Local Preferred| K[Use SentenceTransformers]
+    H -->|Fallback Needed| J
+    
+    I --> L[3072-dimensional Embeddings]
+    J --> M[384-768 dimensional Embeddings]
+    K --> M
+    
+    L --> N[Quality Validation]
+    M --> N
+    N --> O[Output Embeddings]

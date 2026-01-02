@@ -1,0 +1,32 @@
+sequenceDiagram
+    participant QS as Query Service
+    participant Kafka as Kafka Broker
+    participant MS as Memory Service
+    participant CM as Conversation Manager
+    participant MongoDB as MongoDB
+    participant Redis as Redis Cache
+
+    QS->>Kafka: Publish conversation event
+    Kafka->>MS: Consume conversation message
+    MS->>CM: Process conversation update
+    
+    CM->>Redis: Check session cache
+    alt Session Exists
+        Redis-->>CM: Return session data
+        CM->>CM: Update conversation context
+    else New Session
+        CM->>CM: Initialize new session
+        CM->>MongoDB: Create conversation document
+    end
+    
+    CM->>CM: Apply context compression
+    CM->>CM: Update conversation summary
+    
+    CM->>MongoDB: Store conversation update
+    MongoDB-->>CM: Confirm storage
+    
+    CM->>Redis: Update session cache
+    CM->>Redis: Set session TTL
+    
+    CM-->>MS: Return processing result
+    MS->>Kafka: Publish memory update

@@ -1,0 +1,42 @@
+graph TB
+    subgraph "Input Layer"
+        KC[Kafka Consumer<br/>chunk_events]
+    end
+    
+    subgraph "Processing Layer"
+        EW[Embedding Worker<br/>Event Handler]
+        BP[Batch Processor<br/>Content Grouping]
+        EG[Embedding Generator<br/>ML Pipeline]
+    end
+    
+    subgraph "ML Models Layer"
+        OM[OpenAI Models<br/>text-embedding-3-large]
+        LM[Local Models<br/>SentenceTransformers]
+        CE[Cross-Encoder<br/>Reranking Models]
+    end
+    
+    subgraph "Storage Layer"
+        RC[Redis Cache<br/>Embedding Cache]
+    end
+    
+    subgraph "Output Layer"
+        KP[Kafka Producer<br/>embedding_events]
+        ST[Status Tracker<br/>Progress Updates]
+    end
+    
+    subgraph "Monitoring Layer"
+        PM[Prometheus Metrics]
+        LG[Structured Logging]
+    end
+    
+    KC --> EW
+    EW --> BP
+    BP --> EG
+    EG --> OM
+    EG --> LM
+    EG --> CE
+    EG <--> RC
+    EG --> KP
+    EW --> ST
+    EW --> PM
+    EW --> LG

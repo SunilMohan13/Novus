@@ -1,0 +1,41 @@
+sequenceDiagram
+    participant Client
+    participant QS as Query Service
+    participant Router as Query Router
+    participant Orch as Orchestrator
+    participant Agents as RAG Agents
+    participant WV as Weaviate
+    participant AR as ArangoDB
+    participant OS as OpenSearch
+    participant LLM as LLM Provider
+
+    Client->>QS: POST /query
+    QS->>Router: Route query
+    Router->>Router: Analyze query intent
+    Router->>Router: Generate processing plan
+    Router-->>QS: Return execution plan
+    
+    QS->>Orch: Execute plan
+    Orch->>Agents: Initialize pipeline
+    
+    loop For each agent in pipeline
+        Agents->>Agents: Query Understanding
+        Agents->>WV: Vector similarity search
+        WV-->>Agents: Vector results
+        
+        Agents->>AR: Graph traversal
+        AR-->>Agents: Graph relationships
+        
+        Agents->>OS: Full-text search
+        OS-->>Agents: Text search results
+        
+        Agents->>Agents: Content type routing
+        Agents->>Agents: Multimodal retrieval
+        Agents->>Agents: Semantic reranking
+        Agents->>Agents: Context assembly
+    end
+    
+    Orch->>LLM: Generate synthesis
+    LLM-->>Orch: Synthesized response
+    Orch-->>QS: Complete results
+    QS-->>Client: QueryResponse

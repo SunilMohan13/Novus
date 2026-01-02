@@ -1,0 +1,21 @@
+graph LR
+    subgraph "Service Dependencies"
+        UPLOAD[Upload Service] -->|upload_events| KAFKA[Kafka]
+        PDF[PDF Processing] -->|chunk_events| KAFKA
+        EMBED[Embedding Service] -->|embedding_events| KAFKA
+        
+        KAFKA -->|upload_events| PDF
+        KAFKA -->|chunk_events| EMBED
+        KAFKA -->|embedding_events| WEAVIATE[Weaviate Manager]
+        KAFKA -->|embedding_events| ARANGO[ArangoDB Updater]
+        
+        QUERY[Query Service] --> WEAVIATE_DB[(Weaviate)]
+        QUERY --> ARANGO_DB[(ArangoDB)]
+        QUERY --> OPENSEARCH[(OpenSearch)]
+        QUERY --> REGISTRY[Collection Registry]
+        
+        WEAVIATE --> WEAVIATE_DB
+        ARANGO --> ARANGO_DB
+        EMBED --> REDIS[(Redis)]
+        REGISTRY --> MONGO[(MongoDB)]
+    end

@@ -1,0 +1,19 @@
+sequenceDiagram
+    participant Worker
+    participant Docling
+    participant ChunkProcessor as Chunk Processor
+    participant Kafka
+    
+    Note over Worker,Kafka: Large Document Processing
+    
+    Worker->>Docling: Stream pages (50 pages/chunk)
+    
+    loop Page Batches
+        Docling->>Docling: Process page batch
+        Docling-->>ChunkProcessor: Extracted content
+        ChunkProcessor->>ChunkProcessor: Semantic chunking
+        ChunkProcessor->>ChunkProcessor: Generate summaries
+        ChunkProcessor-->>Kafka: Publish chunk batch
+    end
+    
+    Note over Worker,Kafka: Memory-efficient streaming prevents OOM

@@ -1,0 +1,22 @@
+flowchart TD
+    A[Embedding Batch Input] --> B[Extract Tenant Info]
+    B --> C{Tenant Configured?}
+    
+    C -->|Yes| D[Get Tenant Collection Config]
+    C -->|No| E[Use Default Collection]
+    
+    D --> F{Content Type Specified?}
+    F -->|Yes| G[Content-Type Specific Collection]
+    F -->|No| H[Tenant Default Collection]
+    
+    E --> I[System Default Collection]
+    G --> J[Validate Collection Exists]
+    H --> J
+    I --> J
+    
+    J --> K{Collection Valid?}
+    K -->|Yes| L[Return Collection Details]
+    K -->|No| M[Create Collection]
+    
+    M --> N[Register with Collection Registry]
+    N --> L

@@ -1,0 +1,32 @@
+sequenceDiagram
+    participant ES as Embedding Service
+    participant Kafka as Kafka Broker
+    participant WM as Weaviate Manager
+    participant CR as Collection Resolver
+    participant VI as Vector Indexer
+    participant WV as Weaviate Database
+    participant ST as Status Tracker
+
+    ES->>Kafka: Publish embedding_events
+    Kafka->>WM: Consume embedding batch
+    WM->>ST: Mark indexing started
+    
+    WM->>CR: Resolve target collection
+    CR->>CR: Check tenant configuration
+    CR->>CR: Validate content type mapping
+    CR-->>WM: Return collection details
+    
+    WM->>VI: Process vector batch
+    VI->>VI: Validate vector dimensions
+    VI->>VI: Optimize batch size
+    VI->>VI: Prepare batch payload
+    
+    VI->>WV: Insert vector batch
+    WV-->>VI: Confirm insertion
+    
+    VI->>WV: Update collection metadata
+    WV-->>VI: Confirm update
+    
+    VI-->>WM: Report batch completion
+    WM->>ST: Mark indexing completed
+    WM->>Kafka: Publish status update

@@ -1,0 +1,49 @@
+graph TB
+    subgraph "Input Layer"
+        KC[Kafka Consumer<br/>embedding_events]
+        ST[Status Tracker<br/>Progress Updates]
+    end
+    
+    subgraph "Processing Layer"
+        AW[Arango Worker<br/>Event Orchestrator]
+        EE[Entity Extractor<br/>Domain-Specific NLP]
+        KG[KG Updater<br/>Graph Constructor]
+    end
+    
+    subgraph "Knowledge Layer"
+        DM[Document Manager<br/>Metadata Storage]
+        RM[Relationship Manager<br/>Semantic Connections]
+        EM[Entity Manager<br/>Entity Lifecycle]
+    end
+    
+    subgraph "Database Layer"
+        AR[ArangoDB<br/>Graph Database]
+        NC[Node Collections<br/>Entity Storage]
+        EC[Edge Collections<br/>Relationship Storage]
+    end
+    
+    subgraph "Monitoring Layer"
+        PM[Prometheus Metrics]
+        HC[Health Checks]
+        LOG[Structured Logging]
+    end
+    
+    KC --> AW
+    AW --> EE
+    AW --> KG
+    
+    KG --> DM
+    KG --> RM
+    KG --> EM
+    
+    DM --> AR
+    RM --> AR
+    EM --> AR
+    
+    AR --> NC
+    AR --> EC
+    
+    AW --> ST
+    AW --> PM
+    AW --> HC
+    AW --> LOG

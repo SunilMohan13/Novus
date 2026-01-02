@@ -1,0 +1,23 @@
+flowchart TD
+    START[Receive Upload Event] --> DOWNLOAD[Download PDF from Object Store]
+    DOWNLOAD --> ANALYZE{Analyze Document}
+    
+    ANALYZE -->|Complex Layout| DOCLING[Use Docling Processing]
+    ANALYZE -->|Simple Text| PYMUPDF[Use PyMuPDF Processing]
+    
+    DOCLING --> EXTRACT_STRUCTURE[Extract Document Structure]
+    PYMUPDF --> EXTRACT_TEXT[Extract Plain Text]
+    
+    EXTRACT_STRUCTURE --> CHUNK_SEMANTIC[Semantic Chunking]
+    EXTRACT_TEXT --> CHUNK_SIMPLE[Simple Text Chunking]
+    
+    CHUNK_SEMANTIC --> GENERATE_SUMMARIES[Generate Section Summaries]
+    CHUNK_SIMPLE --> GENERATE_SUMMARIES
+    
+    GENERATE_SUMMARIES --> QUALITY_CHECK{Quality Check}
+    
+    QUALITY_CHECK -->|Pass| PUBLISH_CHUNKS[Publish Chunk Events]
+    QUALITY_CHECK -->|Fail| RETRY[Retry with Different Settings]
+    
+    RETRY --> DOCLING
+    PUBLISH_CHUNKS --> COMPLETE[Mark Processing Complete]

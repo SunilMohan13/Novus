@@ -1,0 +1,431 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "type": "stat",
+      "title": "System Health Score",
+      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "custom": {"displayMode": "lcd", "orientation": "horizontal"},
+          "mappings": [
+            {"options": {"0": {"text": "Critical"}}, "type": "value"},
+            {"options": {"from": 1, "to": 50}, "type": "range", "result": {"text": "Poor"}},
+            {"options": {"from": 51, "to": 80}, "type": "range", "result": {"text": "Fair"}},
+            {"options": {"from": 81, "to": 95}, "type": "range", "result": {"text": "Good"}},
+            {"options": {"from": 96, "to": 100}, "type": "range", "result": {"text": "Excellent"}}
+          ],
+          "thresholds": {
+            "steps": [
+              {"color": "red", "value": null},
+              {"color": "yellow", "value": 50},
+              {"color": "green", "value": 80}
+            ]
+          },
+          "unit": "percent",
+          "max": 100,
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "expr": "100 - (sum(rate({job=\"docker\", container=~\"$container\"} |~ \"(?i)(error|exception|fail|fatal)\"[5m])) / sum(rate({job=\"docker\", container=~\"$container\"}[5m])) * 100)",
+          "refId": "A"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "stat",
+      "title": "Active Errors (Last 5m)",
+      "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "custom": {"displayMode": "lcd", "orientation": "horizontal"},
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 5},
+              {"color": "red", "value": 20}
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(count_over_time({job=\"docker\", container=~\"$container\"} |~ \"(?i)(error|exception|fail|fatal)\" [5m]))",
+          "refId": "A"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "stat",
+      "title": "Services with Issues",
+      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "custom": {"displayMode": "lcd", "orientation": "horizontal"},
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 2},
+              {"color": "red", "value": 5}
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "count(count by (container) ({job=\"docker\", container=~\"$container\"} |~ \"(?i)(error|exception|fail|fatal)\" ))",
+          "refId": "A"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "stat",
+      "title": "Log Ingestion Rate",
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "palette-classic"},
+          "custom": {"displayMode": "lcd", "orientation": "horizontal"},
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "blue", "value": null}
+            ]
+          },
+          "unit": "logs/sec"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(rate({job=\"docker\", container=~\"$container\"}[1m]))",
+          "refId": "A"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "alertlist",
+      "title": "Recent Alerts",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+      "options": {
+        "showOptions": "current",
+        "maxItems": 20,
+        "sortOrder": "time_desc",
+        "dashboardAlerts": false,
+        "alertName": "",
+        "dashboardTitle": "",
+        "folderId": "",
+        "tags": [],
+        "stateFilter": {
+          "alerting": true,
+          "execution_error": true,
+          "no_data": false,
+          "normal": false,
+          "pending": true
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Error Rate Trend",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "axisLabel": "Errors/min",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 20,
+            "gradientMode": "opacity",
+            "hideFrom": {"legend": false, "tooltip": false, "vis": false},
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "scaleDistribution": {"type": "linear"},
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {"group": "A", "mode": "none"},
+            "thresholdsStyle": {"mode": "line"}
+          },
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 5},
+              {"color": "red", "value": 20}
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (container) (rate({job=\"docker\", container=~\"$container\"} |~ \"(?i)(error|exception|fail|fatal)\"[1m]) * 60)",
+          "refId": "A",
+          "legendFormat": "{{container}}"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "logs",
+      "title": "Critical Events - Real Time",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 12},
+      "options": {
+        "dedupStrategy": "exact",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showLabels": true,
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", container=~\"$container\"} |~ \"(?i)(fatal|critical|panic|emergency|error|exception|fail)\" $severity_filter",
+          "refId": "A",
+          "maxLines": 1000
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "table",
+      "title": "Top Error Patterns",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 22},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "custom": {
+            "align": "auto",
+            "displayMode": "auto",
+            "filterable": true,
+            "sortable": true
+          },
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 5},
+              {"color": "red", "value": 20}
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "topk(10, sum by (pattern) (count_over_time({job=\"docker\", container=~\"$container\"} |~ \"(?i)(error|exception|fail)\" | regexp \"(?P<pattern>(\\\\w+\\\\s+){1,3})\" [1h])))",
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "table",
+      "title": "Service Performance Summary",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 22},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "custom": {
+            "align": "auto",
+            "displayMode": "auto",
+            "filterable": true,
+            "sortable": true
+          },
+          "mappings": [],
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 50},
+              {"color": "red", "value": 100}
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (container) (count_over_time({job=\"docker\", container=~\"$container\"} [1h]))",
+          "refId": "A",
+          "format": "table"
+        },
+        {
+          "expr": "sum by (container) (count_over_time({job=\"docker\", container=~\"$container\"} |~ \"(?i)(error|exception|fail)\" [1h]))",
+          "refId": "B",
+          "format": "table"
+        }
+      ],
+      "datasource": {"uid": "Loki"},
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "indexByName": {
+              "container": 0,
+              "Value #A": 1,
+              "Value #B": 2
+            },
+            "renameByName": {
+              "Value #A": "Total Logs",
+              "Value #B": "Error Count",
+              "container": "Service"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "alias": "Error Rate %",
+            "mode": "binary",
+            "reduce": {
+              "include": ["Error Count", "Total Logs"],
+              "reducer": "sum"
+            },
+            "binary": {
+              "left": "Error Count",
+              "operator": "/",
+              "right": "Total Logs",
+              "reducer": "sum"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "logs",
+      "title": "Performance & Latency Issues",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 30},
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showLabels": true,
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", container=~\"$container\"} |~ \"(?i)(slow|timeout|performance|latency|duration|delay|bottleneck)\"",
+          "refId": "A",
+          "maxLines": 500
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    },
+    {
+      "type": "logs",
+      "title": "Connection & Network Issues",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 30},
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showLabels": true,
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", container=~\"$container\"} |~ \"(?i)(connect|disconnect|network|socket|timeout|refused|unreachable|dns)\"",
+          "refId": "A",
+          "maxLines": 500
+        }
+      ],
+      "datasource": {"uid": "Loki"}
+    }
+  ],
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["logs", "troubleshooting", "real-time", "monitoring"],
+  "templating": {
+    "list": [
+      {
+        "name": "container",
+        "type": "custom",
+        "label": "Container",
+        "description": "Select container(s) for troubleshooting",
+        "options": [
+          {"text": "All", "value": ".*", "selected": true},
+          {"text": "Critical Services", "value": "(api-gateway|embedding-service|pdf-processing-service|upload-service|query-service)", "selected": false},
+          {"text": "API Gateway", "value": "api-gateway", "selected": false},
+          {"text": "Embedding Service", "value": "embedding-service", "selected": false},
+          {"text": "PDF Processing Service", "value": "pdf-processing-service", "selected": false},
+          {"text": "Upload Service", "value": "upload-service", "selected": false},
+          {"text": "Query Service", "value": "query-service", "selected": false},
+          {"text": "Memory Service", "value": "memory-service", "selected": false},
+          {"text": "ArangoDB Updater", "value": "arangodb-updater", "selected": false},
+          {"text": "Weaviate Manager", "value": "weaviate-manager", "selected": false},
+          {"text": "Collection Registry", "value": "collection-registry", "selected": false}
+        ],
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 0,
+        "current": {"text": "All", "value": ["$__all"]}
+      },
+      {
+        "name": "severity_filter",
+        "type": "custom",
+        "label": "Issue Severity",
+        "description": "Filter by issue severity level",
+        "options": [
+          {"text": "All Issues", "value": "", "selected": true},
+          {"text": "Critical Only", "value": "|~ \"(?i)(fatal|critical|panic|emergency)\"", "selected": false},
+          {"text": "High Priority", "value": "|~ \"(?i)(fatal|critical|panic|emergency|error)\"", "selected": false},
+          {"text": "Medium + High", "value": "|~ \"(?i)(fatal|critical|panic|emergency|error|exception|fail)\"", "selected": false}
+        ],
+        "includeAll": false,
+        "multi": false,
+        "refresh": 0,
+        "current": {"text": "All Issues", "value": ""}
+      },
+      {
+        "name": "time_window",
+        "type": "custom",
+        "label": "Time Window",
+        "description": "Focus on specific time period",
+        "options": [
+          {"text": "Last 5 minutes", "value": "now-5m", "selected": false},
+          {"text": "Last 15 minutes", "value": "now-15m", "selected": false},
+          {"text": "Last 30 minutes", "value": "now-30m", "selected": true},
+          {"text": "Last 1 hour", "value": "now-1h", "selected": false},
+          {"text": "Last 3 hours", "value": "now-3h", "selected": false}
+        ],
+        "includeAll": false,
+        "multi": false,
+        "refresh": 0,
+        "current": {"text": "Last 30 minutes", "value": "now-30m"}
+      }
+    ]
+  },
+  "time": {"from": "$time_window", "to": "now"},
+  "timezone": "",
+  "title": "Real-Time Troubleshooting",
+  "uid": "logs-troubleshooting-realtime",
+  "refresh": "10s"
+}

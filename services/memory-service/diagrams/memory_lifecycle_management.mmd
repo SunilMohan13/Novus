@@ -1,0 +1,23 @@
+stateDiagram-v2
+    [*] --> Active: New Memory Created
+    
+    Active --> Cached: Frequently Accessed
+    Active --> Archived: Retention Policy
+    
+    Cached --> Active: Cache Miss
+    Cached --> Compressed: Memory Pressure
+    Cached --> Archived: TTL Expired
+    
+    Compressed --> Cached: Access Request
+    Compressed --> Archived: Retention Policy
+    
+    Archived --> Compressed: Reactivation Request
+    Archived --> Deleted: Retention Expired
+    
+    Deleted --> [*]: Permanent Removal
+    
+    Active: Memory Active
+    Cached: In Redis Cache
+    Compressed: Compressed Storage
+    Archived: Long-term Storage
+    Deleted: Permanently Deleted

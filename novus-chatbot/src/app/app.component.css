@@ -1,0 +1,101 @@
+/* Ensure header is always visible and styled */
+.magnetic-dark {
+  background: #23272f;
+  color: #fff;
+  padding: 12px 20px;
+  font-size: 20px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+  border-bottom: 1px solid #333;
+  z-index: 99999;
+}
+:host {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.app-container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+header {
+  flex-shrink: 0;
+  background: #1e293b; /* Dark blue-gray background */
+  color: #f8fafc; /* Light text color */
+  padding: 1rem 1.5rem;
+  box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  z-index: 10;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 1.2rem;
+}
+
+.logout-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0.4rem 0.8rem;
+  display: flex;
+  align-items: center;
+  transition: background 0.2s;
+  border-radius: 4px;
+}
+.logout-btn:hover {
+  background: #334155;
+}
+.logout-icon {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  filter: brightness(0) invert(1);
+}
+
+/* The .header class is not used and can be removed. */
+
+.header-heading-title {
+  color: #f8fafc; /* Changed to light color */
+  font-family: var(--font-family-heading);
+  font-size: 18px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 24px;
+  margin-left: 2%;
+}
+
+.content-container {
+  flex-grow: 1;
+  overflow: hidden; /* This prevents the container from affecting sibling elements like the header */
+  /* height: 100%; was removed as it can cause issues in flex containers */
+}
+
+.logo-container {
+  display: flex;
+  align-items: center;
+}
+
+.header-logo {
+  height: 40px;
+  margin-right: 10px;
+}
+
+.theme-toggle-btn {
+  background: transparent;
+  border: 1px solid #8bd3f385;
+}
+
+.fas {
+    color: #8bd3f385;
+}

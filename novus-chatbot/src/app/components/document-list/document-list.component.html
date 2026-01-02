@@ -1,0 +1,57 @@
+<div class="document-list-page">
+      <div class="header">
+        <div class="breadcrumbs">
+          <span (click)="goBack()">Data Dashboard</span>
+          <span class="separator">></span>
+          <span class="current-page">Documents</span>
+        </div>
+        <div class="actions">
+          <button class="active">Table</button>
+          <button>Metadata</button>
+          <button>Configuration</button>
+        </div>
+      </div>
+      <div class="search-bar">
+        <input type="text" placeholder="Search Documents" />
+        <button class="btn btn-sm btn-primary">
+          <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+            <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>document_id</th>
+              <th>document_type</th>
+              <th>title</th>
+              <th>content</th>
+              <th>author</th>
+              <th>created_date</th>
+              <th>department</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let doc of documents; let i = index">
+              <td>{{ i + 1 }}</td>
+              <td>{{ doc.document_id }}</td>
+              <td>{{ doc.document_type }}</td>
+              <td>{{ doc.title }}</td>
+              <td>{{ doc.content }}</td>
+              <td>{{ doc.author }}</td>
+              <td>{{ doc.created_date | date:'yyyy-MM-ddTHH:mm:ssZ' }}</td>
+              <td>{{ doc.department }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pagination">
+        <span>Page 1 of 3</span>
+        <div class="page-nav">
+          <button>&lt;</button>
+          <button>&gt;</button>
+        </div>
+      </div>
+    </div>

@@ -1,0 +1,17 @@
+openapi: 3.0.3
+info:
+  title: ArangoDB Updater API
+  version: 1.0.0
+  description: |
+    Background service consuming embedding events and updating the knowledge graph in ArangoDB.
+servers:
+  - url: http://localhost:8007
+paths:
+  /health:
+    get:
+      summary: Health check (if exposed)
+      responses:
+        '200':
+          description: Service healthy
+components: {}
+

@@ -1,0 +1,83 @@
+graph TB
+    %% Client Layer
+    subgraph "Client Layer"
+        UI[Web UI]
+        API_CLIENT[API Clients]
+        CLI[CLI Tools]
+    end
+    
+    %% API Gateway Layer
+    subgraph "API Gateway Layer"
+        GATEWAY["API Gateway\n:8000"]
+    end
+    
+    %% Processing Services
+    subgraph "Processing Services"
+        UPLOAD["Upload Service\n:8001"]
+        PDF["PDF Processing Service"]
+        EMBED["Embedding Service"]
+        WEAVIATE_MGR["Weaviate Manager"]
+        ARANGO_UPD["ArangoDB Updater"]
+    end
+    
+    %% Query Services
+    subgraph "Query Services"
+        QUERY["Query Service\n:8002"]
+        REGISTRY["Collection Registry\n:8003"]
+        MEMORY["Memory Service"]
+    end
+    
+    %% Message Queue
+    subgraph "Message Queue"
+        KAFKA["Kafka + ZooKeeper"]
+    end
+    
+    %% Storage Layer
+    subgraph "Storage Layer"
+        WEAVIATE[("(Weaviate Vector DB)")]
+        ARANGO[("(ArangoDB Knowledge Graph)")]
+        OPENSEARCH[("(OpenSearch Sparse Retrieval)")]
+        MONGO[("(MongoDB Metadata)")]
+        REDIS[("(Redis Cache)")]
+        MINIO[("(MinIO Object Storage)")]
+    end
+    
+    %% Monitoring
+    subgraph "Monitoring"
+        PROMETHEUS["Prometheus"]
+        GRAFANA["Grafana"]
+        LOKI["Loki"]
+        JAEGER["Jaeger"]
+    end
+    
+    %% Connections
+    UI --> GATEWAY
+    API_CLIENT --> GATEWAY
+    CLI --> GATEWAY
+    
+    GATEWAY --> UPLOAD
+    GATEWAY --> QUERY
+    
+    UPLOAD --> KAFKA
+    KAFKA --> PDF
+    KAFKA --> EMBED
+    KAFKA --> WEAVIATE_MGR
+    KAFKA --> ARANGO_UPD
+    
+    UPLOAD --> MINIO
+    EMBED --> REDIS
+    WEAVIATE_MGR --> WEAVIATE
+    WEAVIATE_MGR --> REGISTRY
+    ARANGO_UPD --> ARANGO
+    
+    QUERY --> WEAVIATE
+    QUERY --> ARANGO
+    QUERY --> OPENSEARCH
+    QUERY --> REGISTRY
+    QUERY --> MEMORY
+    
+    MEMORY --> MONGO
+    REGISTRY --> MONGO
+    
+    PROMETHEUS --> GRAFANA
+    LOKI --> GRAFANA

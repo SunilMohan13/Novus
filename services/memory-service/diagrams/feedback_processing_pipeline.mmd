@@ -1,0 +1,24 @@
+flowchart LR
+    A[Feedback Event] --> B[Event Validation]
+    B --> C[Extract Metadata]
+    C --> D[Sentiment Analysis]
+    
+    subgraph "Analysis Pipeline"
+        D --> E[Emotion Detection]
+        E --> F[Topic Classification]
+        F --> G[Quality Scoring]
+    end
+    
+    G --> H[Aggregate Statistics]
+    H --> I[Update User Profile]
+    I --> J[Generate Insights]
+    
+    subgraph "Storage Pipeline"
+        J --> K[Store Raw Feedback]
+        K --> L[Update Analytics Data]
+        L --> M[Cache User Preferences]
+    end
+    
+    M --> N[Trigger Alerts]
+    N --> O[Update Dashboards]
+    O --> P[Generate Reports]

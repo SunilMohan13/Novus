@@ -1,0 +1,369 @@
+# =======================================
+# Metadata Schema for Enterprise Documents
+# =======================================
+# This schema defines how metadata should be extracted.
+# Patterns are hints (regex or keywords) and can be used in filenames or content.
+
+version: "2.0"
+last_updated: "2024-10-04"
+
+# ====================
+# Topic Definitions
+# ====================
+topics:
+  # Networking Documents
+  networking:
+    description: "Documents related to networking hardware, protocols, and features"
+    priority: 10
+    entities:
+      DeviceFamily:
+        extraction: "dynamic"
+        description: "Network device models and families"
+        patterns:
+          - "router"
+          - "switch"
+          - "asr"
+          - "isr"
+          - "ncs"
+          - "nexus"
+          - "catalyst"
+        dynamic_patterns:
+          - "(asr\\s?\\d+[a-z0-9\\-]*)"
+          - "(ncs\\s?\\d+[a-z0-9\\-]*)"
+          - "(isr\\s?\\d+[a-z0-9\\-]*)"
+          - "(catalyst\\s?\\d+[a-z0-9\\-]*)"
+          - "(\\d{3,5}[a-z0-9\\-]*\\s*series)"
+      
+      Protocol:
+        patterns:
+          - "bgp"
+          - "ospf"
+          - "isis"
+          - "eigrp"
+          - "rip"
+          - "mpls"
+          - "ldp"
+          - "vxlan"
+          - "segment routing"
+          - "srv6"
+      
+      Feature:
+        patterns:
+          - "interface"
+          - "ip address"
+          - "ipv4"
+          - "ipv6"
+          - "netflow"
+          - "telemetry"
+          - "qos"
+          - "quality of service"
+          - "traffic shaping"
+          - "vpn"
+          - "ipsec"
+          - "high availability"
+          - "redundancy"
+          - "firewall"
+          - "aaa"
+          - "tacacs"
+          - "radius"
+      
+      Version:
+        dynamic_patterns:
+          - "version\\s+(\\d+\\.\\d+(?:\\.\\d+)*)"
+          - "release\\s+(\\d+\\.\\d+(?:\\.\\d+)*)"
+          - "ios\\s+xr\\s+(\\d+\\.\\d+\\.\\d+)"
+
+  # Troubleshooting Documents
+  troubleshooting:
+    description: "Documents related to troubleshooting hardware, network, and applications"
+    priority: 10
+    categories:
+      device_level:
+        description: "Device-level troubleshooting and diagnostics"
+        patterns:
+          - "device troubleshooting"
+          - "hardware diagnostics"
+          - "chassis error"
+          - "line card failure"
+      
+      connectivity_routing:
+        description: "Connectivity, routing, and reachability issues"
+        patterns:
+          - "network connectivity"
+          - "link down"
+          - "bgp session reset"
+          - "routing loop"
+          - "neighbor adjacency failure"
+      
+      datacenter_san:
+        description: "Data center, storage, and SAN troubleshooting"
+        patterns:
+          - "data center troubleshooting"
+          - "san"
+          - "fabric"
+          - "storage network"
+      
+      application_security:
+        description: "Application performance and security troubleshooting"
+        patterns:
+          - "application performance"
+          - "security issue"
+          - "firewall debug"
+          - "dpi"
+          - "intrusion prevention"
+      
+      logging_fault:
+        description: "Logging, fault management, and error analysis"
+        patterns:
+          - "logging"
+          - "syslog"
+          - "fault management"
+          - "error code"
+          - "debug trace"
+
+  # Method of Procedure (MOP)
+  mop:
+    description: "Step-by-step procedural documents for upgrades, migrations, and maintenance"
+    priority: 10
+    patterns:
+      - "method of procedure"
+      - "mop"
+      - "operational procedure"
+    subcategories:
+      upgrade:
+        patterns:
+          - "upgrade procedure"
+          - "software upgrade"
+          - "patch install"
+      migration:
+        patterns:
+          - "migration"
+          - "cutover"
+          - "transition plan"
+      maintenance:
+        patterns:
+          - "maintenance"
+          - "scheduled downtime"
+          - "hardware replacement"
+
+  # Research & Standards
+  papers:
+    description: "Research papers, RFCs, whitepapers, and drafts"
+    priority: 5
+    patterns:
+      - "whitepaper"
+      - "research"
+      - "rfc\\s?\\d+"
+      - "draft-ietf"
+      - "standards document"
+
+  # Finance Documents
+  finance:
+    description: "Financial, accounting, and compliance documentation"
+    priority: 10
+    entities:
+      FinancialMetric:
+        patterns:
+          - "ebitda"
+          - "net income"
+          - "revenue"
+          - "cash flow"
+          - "opex"
+          - "capex"
+          - "gross margin"
+          - "roi"
+          - "return on investment"
+      
+      AccountingStandard:
+        patterns:
+          - "ifrs"
+          - "gaap"
+          - "sox compliance"
+          - "ias\\s?\\d+"
+      
+      ReportType:
+        patterns:
+          - "quarterly report"
+          - "annual report"
+          - "10-k"
+          - "10-q"
+          - "financial statement"
+          - "balance sheet"
+          - "income statement"
+          - "cash flow statement"
+
+  # Business Process Automation
+  bpa:
+    description: "Documents related to workflows, orchestration, and automation"
+    priority: 10
+    entities:
+      Workflow:
+        patterns:
+          - "workflow"
+          - "process model"
+          - "automation"
+          - "bpmn"
+          - "business process"
+      
+      Tool:
+        patterns:
+          - "nso"
+          - "camunda"
+          - "activiti"
+          - "bpm engine"
+          - "ansible"
+          - "terraform"
+      
+      TaskType:
+        patterns:
+          - "approval"
+          - "validation"
+          - "integration"
+          - "handoff"
+
+  # Legal Documents
+  legal:
+    description: "Legal, compliance, and regulatory documents"
+    priority: 10
+    entities:
+      DocumentType:
+        patterns:
+          - "contract"
+          - "agreement"
+          - "nda"
+          - "terms and conditions"
+          - "policy"
+          - "regulation"
+      
+      Law:
+        dynamic_patterns:
+          - "section\\s+(\\d+[a-z]*)"
+          - "article\\s+(\\d+)"
+          - "(gdpr|hipaa|sox|ccpa)"
+      
+      Party:
+        extraction: "dynamic"
+        description: "Parties involved in legal documents"
+
+  # General Business
+  business:
+    description: "General business documents, reports, and presentations"
+    priority: 5
+    patterns:
+      - "strategy"
+      - "roadmap"
+      - "business plan"
+      - "presentation"
+      - "meeting minutes"
+      - "proposal"
+
+# ====================
+# Document Types
+# ====================
+document_types:
+  guide:
+    patterns:
+      - "guide"
+      - "manual"
+      - "handbook"
+      - "tutorial"
+  
+  report:
+    patterns:
+      - "report"
+      - "analysis"
+      - "summary"
+  
+  specification:
+    patterns:
+      - "specification"
+      - "spec"
+      - "requirements"
+  
+  procedure:
+    patterns:
+      - "procedure"
+      - "process"
+      - "workflow"
+  
+  policy:
+    patterns:
+      - "policy"
+      - "standard"
+      - "guideline"
+
+# ====================
+# ML Model Configuration
+# ====================
+ml_config:
+  ner_model: "en_core_web_lg"  # spaCy model
+  alternative_ner: "dslim/bert-base-NER"  # HuggingFace model
+  topic_classifier: "distilbert-base-uncased"  # For topic classification
+  min_confidence: 0.5
+  
+  # Entity labels to extract
+  entity_labels:
+    - "ORG"
+    - "PRODUCT"
+    - "DATE"
+    - "MONEY"
+    - "PERCENT"
+    - "GPE"  # Geopolitical entity
+    - "LAW"
+    - "PERSON"
+
+# ====================
+# LLM Configuration
+# ====================
+llm_config:
+  enabled: true
+  fallback_threshold: 0.8  # Use LLM if confidence < threshold
+  model: "gpt-4"
+  temperature: 0.1
+  max_tokens: 1500
+  
+  # Prompt template
+  system_prompt: |
+    You are a metadata extraction engine for enterprise documents.
+    Extract structured metadata from documents across various domains:
+    networking, finance, legal, business, troubleshooting, etc.
+    
+    Return ONLY valid JSON with the following structure:
+    {
+      "domain": "string (networking|finance|legal|business|other)",
+      "document_type": "string (guide|report|specification|procedure|policy|other)",
+      "key_entities": {
+        "category": ["list of entities"]
+      },
+      "topics": ["list of main topics"],
+      "summary": "1-2 sentence summary",
+      "version": "string if present",
+      "date": "string if present",
+      "confidence": 0.0-1.0
+    }
+
+# ====================
+# Scoring Weights
+# ====================
+confidence_scoring:
+  filename_match: 0.2
+  content_regex_match: 0.2
+  ml_entity_extraction: 0.3
+  ml_topic_classification: 0.2
+  llm_extraction: 0.3
+  pdf_metadata_present: 0.1
+  
+  # Minimum scores
+  min_entities_for_bonus: 2
+  min_topics_for_bonus: 1
+
+# ====================
+# Extraction Settings
+# ====================
+extraction_settings:
+  max_preview_pages: 20
+  max_preview_chars: 5000
+  max_entities_per_type: 10
+  enable_fuzzy_matching: true
+  fuzzy_threshold: 0.8
+

@@ -1,0 +1,25 @@
+flowchart TD
+    A[Chunk Batch Input] --> B{Analyze Content Types}
+    B --> C[Technical Content]
+    B --> D[Structured Data]
+    B --> E[General Text]
+    B --> F[Code Content]
+    
+    C --> G[Preserve Technical Formatting]
+    D --> H[Convert to Natural Language]
+    E --> I[Standard Preprocessing]
+    F --> J[Preserve Code Structure]
+    
+    G --> K[Select OpenAI Model]
+    H --> L[Select Local Model]
+    I --> K
+    J --> K
+    
+    K --> M[Generate Embeddings]
+    L --> M
+    
+    M --> N[Validate Quality]
+    N --> O{Quality Check}
+    O -->|Pass| P[Cache & Return]
+    O -->|Fail| Q[Generate Fallback]
+    Q --> P

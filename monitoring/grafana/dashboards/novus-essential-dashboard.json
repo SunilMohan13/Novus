@@ -1,0 +1,133 @@
+{
+  "dashboard": {
+    "id": null,
+    "title": "Novus Platform - Essential Metrics",
+    "tags": ["novus", "essential"],
+    "style": "dark",
+    "timezone": "",
+    "refresh": "30s",
+    "time": {
+      "from": "now-30m",
+      "to": "now"
+    },
+    "panels": [
+      {
+        "id": 1,
+        "title": "Services Health Overview",
+        "type": "stat",
+        "gridPos": {"h": 8, "w": 24, "x": 0, "y": 0},
+        "targets": [
+          {
+            "expr": "up",
+            "legendFormat": "{{job}}"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {"mode": "thresholds"},
+            "thresholds": {
+              "steps": [
+                {"color": "red", "value": null},
+                {"color": "green", "value": 1}
+              ]
+            },
+            "mappings": [
+              {
+                "type": "value",
+                "options": {
+                  "0": {"text": "DOWN", "color": "red"},
+                  "1": {"text": "UP", "color": "green"}
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": 2,
+        "title": "Collections & Uploads",
+        "type": "graph",
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+        "targets": [
+          {
+            "expr": "active_collections_current",
+            "legendFormat": "Active Collections"
+          },
+          {
+            "expr": "active_uploads_current", 
+            "legendFormat": "Active Uploads"
+          }
+        ]
+      },
+      {
+        "id": 3,
+        "title": "Database Performance",
+        "type": "graph",
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+        "targets": [
+          {
+            "expr": "rate(arangodb_aql_all_query_total[5m])",
+            "legendFormat": "ArangoDB Queries/sec"
+          },
+          {
+            "expr": "rate(redis_commands_processed_total[5m])",
+            "legendFormat": "Redis Commands/sec"
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "title": "HTTP Request Rates",
+        "type": "graph", 
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+        "targets": [
+          {
+            "expr": "rate(prometheus_http_requests_total{job!=\"prometheus\",code=\"200\"}[5m])",
+            "legendFormat": "{{job}} - Success"
+          }
+        ]
+      },
+      {
+        "id": 5,
+        "title": "Error Rates",
+        "type": "graph",
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+        "targets": [
+          {
+            "expr": "rate(prometheus_http_requests_total{code=~\"4..|5..\"}[5m])",
+            "legendFormat": "{{job}} - {{code}} Errors"
+          }
+        ]
+      },
+      {
+        "id": 6,
+        "title": "Memory Usage",
+        "type": "graph",
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24}, 
+        "targets": [
+          {
+            "expr": "process_resident_memory_bytes / 1024 / 1024",
+            "legendFormat": "{{job}} - Memory (MB)"
+          }
+        ]
+      },
+      {
+        "id": 7,
+        "title": "Cache Performance", 
+        "type": "graph",
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
+        "targets": [
+          {
+            "expr": "rate(redis_keyspace_hits_total[5m])",
+            "legendFormat": "Redis Cache Hits/sec"
+          },
+          {
+            "expr": "rate(redis_keyspace_misses_total[5m])",
+            "legendFormat": "Redis Cache Misses/sec"
+          }
+        ]
+      }
+    ]
+  },
+  "overwrite": true
+}

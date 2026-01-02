@@ -1,0 +1,75 @@
+openapi: 3.0.3
+info:
+  title: Upload Service API
+  version: 1.0.0
+  description: |
+    Handles PDF uploads with metadata extraction, object storage, and Kafka event publishing.
+servers:
+  - url: http://localhost:8001
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  service:
+                    type: string
+  /upload:
+    post:
+      summary: Upload a PDF document
+      description: |
+        Accepts a PDF via multipart/form-data, extracts metadata, stores to object storage,
+        and publishes an `upload_event` to Kafka.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                tenant_id:
+                  type: string
+                topic:
+                  type: string
+                device:
+                  type: string
+                version:
+                  type: string
+                class_name:
+                  type: string
+              required: [file, tenant_id]
+      responses:
+        '200':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadResponse'
+components:
+  schemas:
+    UploadResponse:
+      type: object
+      properties:
+        status:
+          type: string
+        event_id:
+          type: string
+        file_uri:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        idempotency_key:
+          type: string
+

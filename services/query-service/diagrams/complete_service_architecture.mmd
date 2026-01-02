@@ -1,0 +1,59 @@
+graph TB
+    subgraph "API Layer"
+        API[FastAPI Application<br/>REST Endpoints]
+        MW[CORS Middleware<br/>Request Validation]
+    end
+    
+    subgraph "Query Processing"
+        QR[Query Router<br/>Intent Analysis]
+        QO[Query Orchestrator<br/>Pipeline Manager]
+    end
+    
+    subgraph "Agentic RAG Pipeline"
+        QU[Query Understanding<br/>Agent]
+        CT[Content Type<br/>Router Agent]
+        GA[Graph Augmented<br/>Retrieval Agent]
+        MR[Multimodal<br/>Retrieval Agent]
+        SR[Semantic<br/>Reranker Agent]
+        CA[Context<br/>Assembler Agent]
+    end
+    
+    subgraph "Database Layer"
+        WV[Weaviate<br/>Vector Database]
+        AR[ArangoDB<br/>Graph Database]
+        OS[OpenSearch<br/>Full-Text Search]
+    end
+    
+    subgraph "AI/ML Layer"
+        LLM[LLM Provider<br/>Azure OpenAI/OpenAI]
+        EMB[Embedding Models<br/>Semantic Similarity]
+        RR[Reranking Models<br/>Relevance Scoring]
+    end
+    
+    subgraph "Monitoring"
+        PM[Prometheus Metrics]
+        LOG[Structured Logging]
+        HC[Health Checks]
+    end
+    
+    API --> MW
+    MW --> QR
+    QR --> QO
+    QO --> QU
+    QU --> CT
+    CT --> GA
+    GA --> MR
+    MR --> SR
+    SR --> CA
+    
+    GA --> WV
+    GA --> AR
+    GA --> OS
+    
+    CA --> LLM
+    SR --> EMB
+    SR --> RR
+    
+    QO --> PM
+    QO --> LOG
+    API --> HC

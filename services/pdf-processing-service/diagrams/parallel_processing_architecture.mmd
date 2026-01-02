@@ -1,0 +1,36 @@
+graph TB
+    subgraph "PDF Processing Service"
+        WORKER[Main Worker]
+        PROC1[Processor 1]
+        PROC2[Processor 2]
+        PROC3[Processor 3]
+        PROC4[Processor 4]
+    end
+    
+    subgraph "Docling Processing"
+        DOC1[Docling Worker 1]
+        DOC2[Docling Worker 2]
+        DOC3[Docling Worker 3]
+        DOC4[Docling Worker 4]
+    end
+    
+    subgraph "External Services"
+        KAFKA[(Kafka)]
+        MINIO[(MinIO)]
+        REDIS[(Redis)]
+    end
+    
+    KAFKA --> WORKER
+    WORKER --> PROC1
+    WORKER --> PROC2
+    WORKER --> PROC3
+    WORKER --> PROC4
+    
+    PROC1 --> DOC1
+    PROC2 --> DOC2
+    PROC3 --> DOC3
+    PROC4 --> DOC4
+    
+    WORKER --> MINIO
+    WORKER --> REDIS
+    WORKER --> KAFKA

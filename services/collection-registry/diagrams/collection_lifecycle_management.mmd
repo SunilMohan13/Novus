@@ -1,0 +1,32 @@
+flowchart TD
+    A[Collection Creation Request] --> B[Validate Logical Name]
+    B --> C{Name Available?}
+    
+    C -->|No| D[Return Error]
+    C -->|Yes| E[Generate Physical Name]
+    
+    E --> F[Store in MongoDB]
+    F --> G[Cache in Redis]
+    G --> H[Return Collection Info]
+    
+    H --> I[Collection Status: BUILDING]
+    I --> J[First Version Creation]
+    J --> K[Version Status: BUILDING]
+    
+    K --> L{Build Complete?}
+    L -->|No| M[Continue Building]
+    L -->|Yes| N[Activate Version]
+    
+    N --> O[Collection Status: ACTIVE]
+    O --> P[Version Status: ACTIVE]
+    
+    P --> Q{New Version Needed?}
+    Q -->|Yes| R[Create New Version]
+    Q -->|No| S[Continue Operations]
+    
+    R --> T[Previous Version: DEPRECATED]
+    T --> K
+    
+    S --> U{Deprecate Collection?}
+    U -->|Yes| V[Collection Status: DEPRECATED]
+    U -->|No| S

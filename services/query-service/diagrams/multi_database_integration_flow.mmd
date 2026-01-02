@@ -1,0 +1,23 @@
+sequenceDiagram
+    participant Orch as Orchestrator
+    participant WV as Weaviate
+    participant AR as ArangoDB
+    participant OS as OpenSearch
+    participant Fusion as Result Fusion
+
+    par Vector Search
+        Orch->>WV: Semantic similarity query
+        WV-->>Orch: Top-K vector results
+    and Graph Search
+        Orch->>AR: Graph traversal query
+        AR-->>Orch: Related entities/concepts
+    and Full-Text Search
+        Orch->>OS: Text search with filters
+        OS-->>Orch: Keyword-matched results
+    end
+    
+    Orch->>Fusion: Combine all results
+    Fusion->>Fusion: Remove duplicates
+    Fusion->>Fusion: Score fusion
+    Fusion->>Fusion: Relevance ranking
+    Fusion-->>Orch: Unified result set

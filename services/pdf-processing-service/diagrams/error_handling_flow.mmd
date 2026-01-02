@@ -1,0 +1,22 @@
+flowchart TD
+    ERROR[Processing Error] --> TYPE{Error Type}
+    
+    TYPE -->|Memory Error| REDUCE_BATCH[Reduce Batch Size]
+    TYPE -->|Timeout Error| EXTEND_TIMEOUT[Extend Processing Time]
+    TYPE -->|Format Error| FALLBACK[Use Fallback Parser]
+    TYPE -->|Network Error| RETRY_DOWNLOAD[Retry Download]
+    
+    REDUCE_BATCH --> RETRY[Retry Processing]
+    EXTEND_TIMEOUT --> RETRY
+    FALLBACK --> RETRY
+    RETRY_DOWNLOAD --> RETRY
+    
+    RETRY --> SUCCESS{Success?}
+    SUCCESS -->|Yes| CONTINUE[Continue Processing]
+    SUCCESS -->|No| MAX_RETRIES{Max Retries?}
+    
+    MAX_RETRIES -->|No| RETRY
+    MAX_RETRIES -->|Yes| FAIL[Mark as Failed]
+    
+    CONTINUE --> PUBLISH[Publish Results]
+    FAIL --> NOTIFY[Notify Error]

@@ -1,0 +1,23 @@
+flowchart TD
+    START[PDF File Upload] --> VALIDATE{Valid PDF?}
+    
+    VALIDATE -->|No| ERROR[Return 400 Error]
+    VALIDATE -->|Yes| FILENAME[Extract from Filename]
+    
+    FILENAME --> PATTERNS{Match Patterns?}
+    PATTERNS -->|Yes| EXTRACT_META[Extract Topic, Device, Class, Version]
+    PATTERNS -->|No| DEFAULT_META[Use Default Metadata]
+    
+    EXTRACT_META --> CONTENT[Analyze PDF Content]
+    DEFAULT_META --> CONTENT
+    
+    CONTENT --> PARSE_PDF[Parse First 3 Pages]
+    PARSE_PDF --> DETECT[Detect Protocols, Models, Versions]
+    DETECT --> PREVIEW[Generate Content Preview]
+    PREVIEW --> CONFIDENCE[Calculate Confidence Score]
+    
+    CONFIDENCE --> MERGE[Merge All Metadata]
+    MERGE --> FINAL[Final Metadata Object]
+    
+    ERROR --> END[End]
+    FINAL --> END

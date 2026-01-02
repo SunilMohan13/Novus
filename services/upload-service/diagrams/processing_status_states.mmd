@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> UploadReceived: File uploaded
+    UploadReceived --> MetadataExtracted: Metadata analysis
+    MetadataExtracted --> FileStored: Store in object storage
+    FileStored --> EventPublished: Publish to Kafka
+    EventPublished --> Completed: Processing started
+    
+    UploadReceived --> Failed: Validation error
+    MetadataExtracted --> Failed: Extraction error
+    FileStored --> Failed: Storage error
+    EventPublished --> Failed: Publishing error
+    
+    Failed --> [*]
+    Completed --> [*]

@@ -1,0 +1,26 @@
+sequenceDiagram
+    participant WM as Weaviate Manager
+    participant WV as Weaviate Database
+    participant CR as Collection Registry
+    participant Cache as Redis Cache
+
+    WM->>WV: Check existing schema
+    WV-->>WM: Return current schema
+    
+    alt Schema Exists
+        WM->>WM: Validate schema compatibility
+        alt Schema Valid
+            WM->>Cache: Cache schema metadata
+        else Schema Invalid
+            WM->>WV: Update schema
+            WV-->>WM: Confirm schema update
+            WM->>Cache: Update cached metadata
+        end
+    else Schema Missing
+        WM->>CR: Get collection requirements
+        CR-->>WM: Return collection spec
+        WM->>WM: Generate schema definition
+        WM->>WV: Create new schema
+        WV-->>WM: Confirm schema creation
+        WM->>Cache: Cache new schema
+    end

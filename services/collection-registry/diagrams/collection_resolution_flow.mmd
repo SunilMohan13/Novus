@@ -1,0 +1,24 @@
+sequenceDiagram
+    participant Service as Requesting Service
+    participant CR as Collection Registry
+    participant Redis as Redis Cache
+    participant MongoDB as MongoDB
+    participant RM as Registry Manager
+
+    Service->>CR: GET /collections/{name}/resolve
+    CR->>Redis: Check cache for collection
+    
+    alt Cache Hit
+        Redis-->>CR: Return cached collection
+        CR-->>Service: Return collection resolution
+    else Cache Miss
+        CR->>RM: Resolve collection
+        RM->>MongoDB: Query collection metadata
+        MongoDB-->>RM: Return collection data
+        RM->>MongoDB: Query active version
+        MongoDB-->>RM: Return version data
+        RM->>RM: Build resolution response
+        RM->>Redis: Cache resolution
+        RM-->>CR: Return resolution
+        CR-->>Service: Return collection resolution
+    end

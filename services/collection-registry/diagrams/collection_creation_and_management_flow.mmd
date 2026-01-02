@@ -1,0 +1,25 @@
+sequenceDiagram
+    participant Client
+    participant CR as Collection Registry
+    participant RM as Registry Manager
+    participant MongoDB as MongoDB
+    participant Redis as Redis Cache
+    participant VM as Version Manager
+
+    Client->>CR: POST /collections
+    CR->>RM: Create collection request
+    RM->>RM: Validate logical name uniqueness
+    RM->>RM: Generate physical collection name
+    RM->>MongoDB: Store collection metadata
+    MongoDB-->>RM: Return collection ID
+    RM->>Redis: Cache collection info
+    RM-->>CR: Return collection info
+    CR-->>Client: Collection created response
+    
+    Client->>CR: POST /collections/{name}/versions
+    CR->>VM: Create version request
+    VM->>VM: Generate build ID
+    VM->>MongoDB: Store version metadata
+    VM->>Redis: Cache version info
+    VM-->>CR: Return version info
+    CR-->>Client: Version created response

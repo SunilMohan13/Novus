@@ -1,0 +1,168 @@
+# Prometheus configuration for Novus microservices monitoring
+# Comprehensive monitoring setup for all services and infrastructure components
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  # - "first_rules.yml"
+  # - "second_rules.yml"
+
+scrape_configs:
+  # Prometheus itself
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+    scrape_interval: 15s
+    scrape_timeout: 10s
+
+  # =============================================================================
+  # NOVUS MICROSERVICES
+  # =============================================================================
+  
+  # API Gateway
+  - job_name: 'api-gateway'
+    static_configs:
+      - targets: ['api-gateway:8000']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+
+  # Upload Service
+  - job_name: 'upload-service'
+    static_configs:
+      - targets: ['upload-service:8001']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+
+  # Query Service
+  - job_name: 'query-service'
+    static_configs:
+      - targets: ['query-service:8002']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+
+  # Collection Registry
+  - job_name: 'collection-registry'
+    static_configs:
+      - targets: ['collection-registry:8003']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+
+  # Worker Services (Note: These are Kafka workers without HTTP endpoints)
+  # Metrics would be collected via JMX or push gateway if needed
+  # - job_name: 'pdf-processing-service'
+  #   static_configs:
+  #     - targets: ['pdf-processing-service:8080']
+  #   metrics_path: '/metrics'
+  #   scrape_interval: 30s
+
+  # - job_name: 'embedding-service'
+  #   static_configs:
+  #     - targets: ['embedding-service:8080']
+  #   metrics_path: '/metrics'
+  #   scrape_interval: 30s
+
+  # - job_name: 'weaviate-manager'
+  #   static_configs:
+  #     - targets: ['weaviate-manager:8080']
+  #   metrics_path: '/metrics'
+  #   scrape_interval: 30s
+
+  # - job_name: 'arangodb-updater'
+  #   static_configs:
+  #     - targets: ['arangodb-updater:8080']
+  #   metrics_path: '/metrics'
+  #   scrape_interval: 30s
+
+  # - job_name: 'memory-service'
+  #   static_configs:
+  #     - targets: ['memory-service:8080']
+  #   metrics_path: '/metrics'
+  #   scrape_interval: 30s
+
+  # =============================================================================
+  # INFRASTRUCTURE SERVICES
+  # =============================================================================
+
+  # Vector Database (Weaviate) - Disabled due to content type incompatibility
+  # Weaviate returns JSON format instead of Prometheus metrics format
+  # Uncomment when proper Weaviate metrics exporter is available
+  # - job_name: 'weaviate'
+  #   static_configs:
+  #     - targets: ['weaviate:8080']
+  #   metrics_path: '/v1/meta'
+  #   scrape_interval: 30s
+  #   scrape_timeout: 10s
+
+  # Graph Database (ArangoDB)
+  - job_name: 'arangodb'
+    static_configs:
+      - targets: ['arangodb:8529']
+    metrics_path: '/_admin/metrics'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+
+  # Cache & Message Broker (Redis) - Using Redis exporter
+  - job_name: 'redis'
+    static_configs:
+      - targets: ['redis-exporter:9121']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+
+  # Object Storage (MinIO) - Commented out due to authentication requirements
+  # Uncomment when MinIO is configured with proper authentication
+  # - job_name: 'minio'
+  #   static_configs:
+  #     - targets: ['minio:9000']
+  #   metrics_path: '/minio/v2/metrics/cluster'
+  #   scrape_interval: 30s
+  #   scrape_timeout: 10s
+
+  # =============================================================================
+  # DISABLED EXPORTERS (Services not currently deployed)
+  # =============================================================================
+  # The following exporters are referenced but not deployed in docker-compose
+  # Uncomment and add corresponding services to docker-compose.yml if needed
+
+  # Document Database (MongoDB) - requires mongodb_exporter
+  # - job_name: 'mongodb'
+  #   static_configs:
+  #     - targets: ['mongodb-exporter:9216']
+  #   metrics_path: '/metrics'
+  #   scrape_interval: 30s
+  #   scrape_timeout: 10s
+
+  # Search Engine (OpenSearch) - requires opensearch exporter
+  # - job_name: 'opensearch'
+  #   static_configs:
+  #     - targets: ['opensearch-exporter:9114']
+  #   metrics_path: '/metrics'
+  #   scrape_interval: 30s
+  #   scrape_timeout: 10s
+
+  # System metrics (Node Exporter)
+  # - job_name: 'node-exporter'
+  #   static_configs:
+  #     - targets: ['node-exporter:9100']
+  #   scrape_interval: 15s
+  #   scrape_timeout: 10s
+
+  # Kafka JMX metrics (requires JMX exporter)
+  # - job_name: 'kafka-jmx'
+  #   static_configs:
+  #     - targets: ['kafka-jmx-exporter:9308']
+  #   scrape_interval: 30s
+  #   scrape_timeout: 10s
+
+  # Container metrics (cAdvisor)
+  # - job_name: 'cadvisor'
+  #   static_configs:
+  #     - targets: ['cadvisor:8080']
+  #   metrics_path: '/metrics'
+  #   scrape_interval: 30s
+  #   scrape_timeout: 10s

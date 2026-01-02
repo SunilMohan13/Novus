@@ -1,0 +1,13 @@
+kafka-python-ng==2.2.2
+six==1.16.0
+redis==5.2.1
+pymongo==4.14.1
+motor==3.7.1
+pydantic==2.11.10
+pydantic-settings==2.11.0
+python-dotenv==1.1.1
+numpy==2.2.6
+scikit-learn==1.7.2
+prometheus-client==0.22.1
+tiktoken
+
