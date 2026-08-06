@@ -76,14 +76,18 @@ class Settings(BaseSettings):
     default_class_name: str = "DocChunk"
     enable_dynamic_classes: bool = False
     auto_create_classes: bool = True
+    enable_native_multi_tenancy: bool = Field(
+        default=False,
+        description="Enable Weaviate native multi-tenancy on collections",
+    )
     
     # Vector indexing configuration
     vector_index_type: str = "hnsw"
     hnsw_ef_construction: int = 200
     hnsw_ef_search: int = 50
     hnsw_max_connections: int = 64
-    # Vector config
-    vector_dimensions: int = 3072
+    # Vector config — defaults from shared embedding_config (EMBEDDING_DIMENSION env)
+    vector_dimensions: int = 1536
     
     # Batch processing
     max_concurrent_batches: int = 3

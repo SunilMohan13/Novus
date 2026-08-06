@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import nullcontext
 from typing import Dict, Any, List
 from enum import Enum
 
@@ -112,7 +113,7 @@ try:
     from novus_shared import (
         BaseServiceException, ExternalServiceException, PrometheusMetrics,
         ProcessingStage, ProcessingStatus, get_status_tracker,
-        handle_exception, setup_logging, timed_operation
+        handle_exception, setup_logging, timed_operation, publish_to_dlq,
     )
 except ImportError:
     # Fallback to relative import for development
@@ -123,6 +124,13 @@ except ImportError:
     from logging_config import setup_logging
     from prometheus_metrics import PrometheusMetrics, timed_operation
     from status_tracker import ProcessingStage, ProcessingStatus, get_status_tracker
+    from kafka_dlq import publish_to_dlq
+
+try:
+    from novus_shared import setup_otel, get_tracer
+except ImportError:
+    setup_otel = None  # type: ignore
+    get_tracer = None  # type: ignore
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +188,9 @@ class EmbeddingWorker:
             
             logger.info(f"Initializing {self.settings.service_name} v{self.settings.service_version}")
             
+            if setup_otel is not None:
+                setup_otel(self.settings.service_name)
+            
             # Initialize metrics (use global instance)
             self.metrics = get_global_metrics()
             
@@ -224,6 +235,24 @@ class EmbeddingWorker:
             self.metrics.record_error(type(e).__name__, "worker_initialization") if self.metrics else None
             raise
 
+    def _consume_span(self, topic: str):
+        """
+        Return a tracing span context for one consumed Kafka message.
+        
+        Falls back to a no-op context when OpenTelemetry is unavailable.
+        """
+        tracer = get_tracer(__name__) if get_tracer is not None else None
+        if tracer is None:
+            return nullcontext()
+        return tracer.start_as_current_span(
+            f"consume.{topic}",
+            attributes={
+                "messaging.system": "kafka",
+                "messaging.destination": topic,
+                "messaging.kafka.consumer.group": self.settings.kafka_consumer_group,
+            },
+        )
+
     async def start(self):
         """Start the worker to process messages"""
         self.running = True
@@ -244,7 +273,8 @@ class EmbeddingWorker:
                                 logger.info(f"Processing message from {topic_partition.topic}, offset: {message.offset}")
                                 
                                 # Process with heartbeat maintenance
-                                await self._process_with_heartbeat(message.value)
+                                with self._consume_span(topic_partition.topic):
+                                    await self._process_with_heartbeat(message.value)
                                 
                                 # Commit offset after successful processing
                                 self.consumer.commit()
@@ -252,7 +282,18 @@ class EmbeddingWorker:
                                 
                             except Exception as e:
                                 logger.error(f"Error processing message at offset {message.offset}: {e}")
-                                # Don't commit on failure - message will be reprocessed
+                                if self.producer:
+                                    try:
+                                        publish_to_dlq(
+                                            self.producer,
+                                            source_topic=topic_partition.topic,
+                                            message=message,
+                                            error=e,
+                                            service_name=self.settings.service_name,
+                                        )
+                                        self.producer.flush()
+                                    except Exception as dlq_err:
+                                        logger.error(f"Failed to publish to DLQ: {dlq_err}")
                 
                 # Allow other coroutines to run
                 await asyncio.sleep(0.1)

@@ -17,13 +17,6 @@ from pydantic import Field, field_validator, ConfigDict, computed_field
 from pydantic_settings import BaseSettings
 
 
-class ProcessingMode(str, Enum):
-    """Processing mode options"""
-    SEQUENTIAL = "sequential"
-    PARALLEL = "parallel"
-    ADAPTIVE = "adaptive"  # Automatically choose based on PDF characteristics
-
-
 class LogLevel(str, Enum):
     """Logging level options"""
     DEBUG = "DEBUG"
@@ -119,45 +112,99 @@ class OptimizedSettings(BaseSettings):
     redis_timeout: int = Field(default=5, description="Redis operation timeout in seconds")
     redis_status_ttl: int = Field(default=604800, description="Status tracking TTL in seconds (7 days)")
     
-    # Optimized PDF Processing configuration
-    processing_mode: ProcessingMode = Field(default=ProcessingMode.ADAPTIVE, description="Processing mode")
-    
-    # Chunking configuration - optimized for better performance
-    chunk_size_tokens: int = Field(default=1500, description="Target chunk size in tokens")
-    chunk_overlap_tokens: int = Field(default=200, description="Overlap between chunks in tokens")
-    max_chunk_size: int = Field(default=2500, description="Maximum chunk size in tokens")
-    min_chunk_size: int = Field(default=300, description="Minimum chunk size in tokens")
+    # How many chunk events are published per Kafka batch. Chunk *sizing* lives with
+    # the Docling settings below, since it is the chunker that decides it.
     chunk_batch_size: int = Field(default=50, description="Batch size for chunk publishing")
+
+    # Removed, along with the compose variables that set them: processing_mode,
+    # chunk_size_tokens, chunk_overlap_tokens, max_chunk_size, min_chunk_size,
+    # enable_semantic_chunking, enable_adaptive_chunking, chunk_quality_threshold,
+    # enable_parallel_processing, max_workers and worker_memory_limit_mb.
+    #
+    # None were read by any code path. Chunk sizes come from docling_max_tokens and
+    # docling_overlap_tokens, and parallelism from docling_document_concurrency, so
+    # tuning the old names changed nothing while looking like it changed everything.
     
-    # Intelligent chunking parameters
-    enable_semantic_chunking: bool = Field(default=True, description="Enable semantic-aware chunking")
-    enable_adaptive_chunking: bool = Field(default=True, description="Adapt chunk size based on content")
-    chunk_quality_threshold: float = Field(default=0.7, description="Quality threshold for chunks")
-    
-    # Parallel processing configuration
-    enable_parallel_processing: bool = Field(default=True, description="Enable parallel processing")
-    max_workers: int = Field(default=0, description="Maximum worker processes (0 = auto-detect)")
-    worker_memory_limit_mb: int = Field(default=1536, description="Memory limit per worker in MB")
-    
-    # DocLing configuration - optimized for performance
-    docling_pages_per_chunk: int = Field(default=25, description="Pages per DocLing chunk (reduced for better parallelization)")
-    docling_process_workers: int = Field(default=0, description="DocLing worker processes (0 = auto-detect)")
-    docling_max_tokens: int = Field(default=1500, description="Maximum tokens per DocLing chunk")
-    docling_overlap_tokens: int = Field(default=200, description="Overlap tokens for DocLing chunks")
-    docling_enable_batching: bool = Field(default=True, description="Enable DocLing batching")
-    docling_batch_size: int = Field(default=3, description="DocLing batch size")
-    docling_split_by_title: bool = Field(default=True, description="Split by document titles")
-    docling_split_by_page: bool = Field(default=False, description="Split by pages")
-    
-    # Performance optimization settings
+    # DocLing configuration
+    #
+    # Documents are converted in a single pass, so there is no pages-per-chunk
+    # setting: slicing the PDF tore sections apart at arbitrary page boundaries and
+    # existed only to enable a parallelism that was switched off in compose.
+    # Parallelism now happens across documents (docling_document_concurrency).
+    #
+    # Removed deliberately: docling_split_by_title and docling_split_by_page.
+    # HybridChunker has no such fields and, being a Pydantic model without an
+    # `extra` policy, silently discarded them. A knob that does nothing is how this
+    # class of bug recurs, so they are gone rather than left as documentation.
+    docling_max_tokens: int = Field(
+        default=512,
+        description="Target tokens per chunk, counted with the embedder's tokenizer",
+    )
+    docling_overlap_tokens: int = Field(
+        default=80,
+        description="Tokens of the preceding chunk prepended for context (~15% of max_tokens)",
+    )
+    docling_tokenizer_model: str = Field(
+        default="text-embedding-3-small",
+        description="Model whose tokenizer sizes chunks; must match the embedding model",
+    )
+    docling_num_threads: int = Field(
+        default=0,
+        description="Docling inference threads (0 = auto-detect from CPU count)",
+    )
+    docling_document_concurrency: int = Field(
+        default=1,
+        description="Documents converted concurrently, each in a warm worker process",
+    )
+    docling_document_timeout: int = Field(
+        default=1800,
+        description="Docling per-document timeout in seconds; returns partial results on expiry",
+    )
+    # Removed with the slicing pipeline: docling_process_workers (workers now sit
+    # at document level), docling_enable_batching and docling_batch_size (never
+    # read by any code path).
+
+    # Extraction coverage gate. A document failing these is routed to the DLQ
+    # instead of being reported as successfully ingested.
+    min_text_coverage_ratio: float = Field(
+        default=0.5,
+        description="Minimum fraction of pages needing a text layer when OCR did not run",
+    )
+    min_page_attribution_ratio: float = Field(
+        default=0.6,
+        description="Minimum fraction of extractable pages that must appear in some chunk",
+    )
+
+    # Selective OCR. Decided per document from PyMuPDF triage rather than globally,
+    # and using the tesseract CLI already installed in the image rather than
+    # EasyOCR's ~2GB of Torch weights.
+    enable_selective_ocr: bool = Field(
+        default=True,
+        description="Enable OCR only for documents whose pages are largely image-only",
+    )
+    ocr_image_only_ratio_threshold: float = Field(
+        default=0.2,
+        description="Fraction of image-only pages above which a document gets OCR",
+    )
+    tesseract_languages: List[str] = Field(
+        default=["eng"],
+        description="Tesseract language codes (note: 'eng', not the ISO 'en')",
+    )
+    enable_table_structure_skip: bool = Field(
+        default=True,
+        description="Skip TableFormer for documents with no table signal on any page",
+    )
+
+    # Performance optimization settings.
+    #
+    # torch_num_threads covers incidental PyTorch/BLAS work only; Docling's own
+    # inference is governed by docling_num_threads. Removed here:
+    # enable_memory_optimization and enable_cpu_optimization, which named no
+    # behaviour, and processing_timeout / worker_process_timeout, which were
+    # superseded by docling_document_timeout and its derived outer guard.
     torch_num_threads: int = Field(default=0, description="Number of PyTorch threads (0 = auto-detect)")
     tokenizers_parallelism: bool = Field(default=True, description="Enable tokenizers parallelism")
-    enable_memory_optimization: bool = Field(default=True, description="Enable memory optimizations")
-    enable_cpu_optimization: bool = Field(default=True, description="Enable CPU optimizations")
-    
-    # Timeout settings - optimized for reliability
-    processing_timeout: int = Field(default=3600, description="Overall processing timeout in seconds")
-    worker_process_timeout: int = Field(default=1800, description="Worker process timeout in seconds")
+
     docling_processing_timeout: int = Field(default=1200, description="DocLing processing timeout in seconds")
     pdf_analysis_timeout: int = Field(default=300, description="PDF analysis timeout in seconds")
     
@@ -173,10 +220,16 @@ class OptimizedSettings(BaseSettings):
     enable_metadata_extraction: bool = Field(default=True, description="Enable metadata extraction")
     
     # Quality control settings
-    min_text_length: int = Field(default=50, description="Minimum text length for chunks")
+    min_text_length: int = Field(
+        default=50,
+        description="Chunks shorter than this are merged into a neighbour, not discarded",
+    )
+    preserve_high_signal_short_chunks: bool = Field(
+        default=True,
+        description="Keep short chunks matching error-code/CLI patterns instead of merging them",
+    )
     max_empty_chunks: int = Field(default=5, description="Maximum empty chunks allowed")
     enable_deduplication: bool = Field(default=True, description="Enable chunk deduplication")
-    enable_quality_filtering: bool = Field(default=True, description="Enable quality filtering")
     
     # Advanced processing settings
     enable_async_summary_generation: bool = Field(default=True, description="Enable async summary generation")
@@ -198,32 +251,6 @@ class OptimizedSettings(BaseSettings):
     # Computed fields for auto-detection
     @computed_field
     @property
-    def auto_max_workers(self) -> int:
-        """Auto-detect optimal number of workers"""
-        if self.max_workers > 0:
-            return self.max_workers
-        
-        cpu_count = os.cpu_count() or 4
-        available_memory_gb = psutil.virtual_memory().available / (1024**3)
-        
-        # Very conservative approach: limit workers to prevent resource exhaustion
-        max_by_cpu = max(1, min(2, cpu_count // 2))  # Cap at 2 workers
-        max_by_memory = max(1, int(available_memory_gb // 2.5))  # 2.5GB per worker for safety
-        
-        return min(max_by_cpu, max_by_memory, 2)  # Cap at 2 workers for stability
-    
-    @computed_field
-    @property
-    def auto_docling_workers(self) -> int:
-        """Auto-detect optimal number of DocLing workers"""
-        if self.docling_process_workers > 0:
-            return self.docling_process_workers
-        
-        # More conservative for DocLing due to memory requirements
-        return max(1, min(self.auto_max_workers, 4))
-    
-    @computed_field
-    @property
     def auto_torch_threads(self) -> int:
         """Auto-detect optimal number of PyTorch threads"""
         if self.torch_num_threads > 0:
@@ -232,6 +259,40 @@ class OptimizedSettings(BaseSettings):
         cpu_count = os.cpu_count() or 4
         # Conservative thread count to avoid oversubscription
         return max(1, min(cpu_count // 2, 4))
+
+    @computed_field
+    @property
+    def effective_torch_threads(self) -> int:
+        """Threads for incidental PyTorch/BLAS work outside Docling's own inference."""
+        return max(1, self.auto_torch_threads)
+
+    @computed_field
+    @property
+    def effective_docling_threads(self) -> int:
+        """
+        Threads for Docling layout and TableFormer inference.
+
+        Resolved here and passed explicitly as ``AcceleratorOptions.num_threads``.
+        Left unset, Docling falls back to ``OMP_NUM_THREADS``, which the service
+        seeds from ``TORCH_NUM_THREADS`` — so setting that to 2 quietly halved
+        inference parallelism inside a 4-CPU container. Docling's own default is 4.
+        """
+        if self.docling_num_threads > 0:
+            return self.docling_num_threads
+        return max(1, min(os.cpu_count() or 4, 4))
+
+    @computed_field
+    @property
+    def effective_document_concurrency(self) -> int:
+        """
+        Documents converted at once, bounded by memory.
+
+        Each warm worker holds its own copy of the layout and TableFormer weights,
+        so concurrency is capped by memory rather than CPU.
+        """
+        requested = max(1, self.docling_document_concurrency)
+        memory_ceiling = max(1, int(self.auto_memory_limit_mb // 2048))
+        return min(requested, memory_ceiling, max(1, (os.cpu_count() or 4) // 2))
     
     @computed_field
     @property
@@ -245,27 +306,29 @@ class OptimizedSettings(BaseSettings):
         return max(2048, int(available_memory_mb * 0.7))
     
     # Validation methods
-    @field_validator('chunk_size_tokens', 'chunk_overlap_tokens', 'max_chunk_size', 'min_chunk_size')
+    @field_validator('docling_max_tokens')
     @classmethod
-    def validate_chunk_params(cls, v: int) -> int:
-        """Validate chunk parameters are reasonable."""
-        if v <= 0:
-            raise ValueError("Chunk parameters must be positive")
-        if v > 10000:
-            raise ValueError("Chunk parameters cannot exceed 10000")
+    def validate_docling_max_tokens(cls, v: int) -> int:
+        """
+        Keep the chunk budget in a range that both retrieves and answers well.
+
+        Too small and a symptom is separated from its resolution; too large and the
+        symptom is diluted across the embedding, which is what made near-identical
+        tickets indistinguishable.
+        """
+        if v < 128:
+            raise ValueError("docling_max_tokens below 128 splits procedures mid-step")
+        if v > 2048:
+            raise ValueError(
+                "docling_max_tokens above 2048 dilutes the match signal; use parent "
+                "expansion at query time for wider answer context instead"
+            )
         return v
-    
-    @field_validator('chunk_overlap_tokens')
-    @classmethod
-    def validate_chunk_overlap(cls, v: int, info) -> int:
-        """Validate chunk overlap is less than chunk size."""
-        if info.data and 'chunk_size_tokens' in info.data:
-            chunk_size = info.data['chunk_size_tokens']
-            if v >= chunk_size:
-                raise ValueError("Chunk overlap must be less than chunk size")
-        return v
-    
-    @field_validator('processing_timeout', 'worker_process_timeout', 'docling_processing_timeout')
+
+    @field_validator(
+        'docling_processing_timeout',
+        'docling_document_timeout',
+    )
     @classmethod
     def validate_timeouts(cls, v: int) -> int:
         """Validate timeout values are reasonable."""
@@ -275,12 +338,48 @@ class OptimizedSettings(BaseSettings):
             raise ValueError("Timeout values cannot exceed 2 hours")
         return v
     
-    @field_validator('ocr_confidence_threshold', 'chunk_quality_threshold', 'memory_cleanup_threshold')
+    @field_validator(
+        'ocr_confidence_threshold',
+        'memory_cleanup_threshold',
+        'min_text_coverage_ratio',
+        'min_page_attribution_ratio',
+        'ocr_image_only_ratio_threshold',
+    )
     @classmethod
     def validate_thresholds(cls, v: float) -> float:
         """Validate threshold values are between 0 and 1."""
         if not 0.0 <= v <= 1.0:
             raise ValueError("Threshold values must be between 0.0 and 1.0")
+        return v
+
+    @field_validator('docling_overlap_tokens')
+    @classmethod
+    def validate_docling_overlap(cls, v: int, info) -> int:
+        """
+        Overlap must leave room for new content.
+
+        Half the chunk budget is already generous; beyond that consecutive chunks
+        would be mostly duplicates of each other, which inflates the index and
+        makes near-identical tickets even harder to tell apart.
+        """
+        if v < 0:
+            raise ValueError("Overlap tokens cannot be negative")
+        max_tokens = (info.data or {}).get('docling_max_tokens')
+        if max_tokens and v >= max_tokens // 2:
+            raise ValueError(
+                f"docling_overlap_tokens ({v}) must be less than half of "
+                f"docling_max_tokens ({max_tokens})"
+            )
+        return v
+
+    @field_validator('docling_document_concurrency')
+    @classmethod
+    def validate_document_concurrency(cls, v: int) -> int:
+        """Each concurrent document holds its own model copy, so cap this low."""
+        if v < 1:
+            raise ValueError("docling_document_concurrency must be at least 1")
+        if v > 8:
+            raise ValueError("docling_document_concurrency above 8 will exhaust memory")
         return v
     
     @field_validator('retry_backoff_factor')
@@ -292,55 +391,6 @@ class OptimizedSettings(BaseSettings):
         if v > 10.0:
             raise ValueError("Retry backoff factor cannot exceed 10.0")
         return v
-    
-    def get_processing_strategy(self, page_count: int, file_size_mb: float) -> Dict[str, Any]:
-        """
-        Get optimal processing strategy based on PDF characteristics and current settings.
-        
-        Args:
-            page_count: Number of pages in the PDF
-            file_size_mb: File size in megabytes
-            
-        Returns:
-            Dictionary with processing strategy parameters
-        """
-        strategy = {
-            "use_parallel": False,
-            "worker_count": 1,
-            "pages_per_chunk": self.docling_pages_per_chunk,
-            "max_tokens": self.docling_max_tokens,
-            "processing_mode": "sequential"
-        }
-        
-        if self.processing_mode == ProcessingMode.SEQUENTIAL:
-            return strategy
-        
-        # Determine if parallel processing should be used
-        if self.processing_mode == ProcessingMode.PARALLEL:
-            use_parallel = True
-        else:  # ADAPTIVE
-            # Use parallel for larger PDFs
-            use_parallel = (
-                page_count >= 20 and 
-                file_size_mb >= 5.0 and 
-                self.enable_parallel_processing and
-                not self.enable_ocr  # Disable parallel if OCR is enabled
-            )
-        
-        if use_parallel:
-            strategy.update({
-                "use_parallel": True,
-                "worker_count": min(self.auto_docling_workers, max(1, page_count // 20)),
-                "processing_mode": "parallel"
-            })
-            
-            # Adjust chunk size for parallel processing
-            if page_count > 100:
-                strategy["pages_per_chunk"] = min(80, self.docling_pages_per_chunk * 2)
-            elif page_count < 30:
-                strategy["pages_per_chunk"] = max(10, self.docling_pages_per_chunk // 2)
-        
-        return strategy
     
     model_config = ConfigDict(
         env_file=".env",

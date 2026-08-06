@@ -30,6 +30,11 @@ class Settings:
         # Extraction
         self.entity_confidence_threshold: float = float(os.getenv('ENTITY_CONFIDENCE_THRESHOLD', '0.6'))
 
+        # Phase 3 unified graph schema (replaces dynamic nodes_{topic} collections)
+        self.use_unified_graph_schema: bool = (
+            os.getenv('USE_UNIFIED_GRAPH_SCHEMA', 'false').lower() == 'true'
+        )
+
 def get_settings() -> Settings:
     return Settings()
 

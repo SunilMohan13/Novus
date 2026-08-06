@@ -18,7 +18,7 @@ sequenceDiagram
         Router->>Vector: Semantic search (Weaviate)
         Vector->>Vector: HNSW similarity scoring
     and
-        Router->>Sparse: Keyword search (OpenSearch)  
+        Router->>Sparse: Keyword search (Weaviate BM25)  
         Sparse->>Sparse: BM25 + boolean queries
     and
         Router->>Graph: Graph traversal (ArangoDB)

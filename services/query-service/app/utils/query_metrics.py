@@ -335,7 +335,7 @@ class QueryServiceMetrics(PrometheusMetrics):
         Record database operation metrics.
         
         Args:
-            database_type: Type of database (weaviate, arango, opensearch)
+            database_type: Type of database (weaviate, arango)
             operation_type: Type of operation (query, insert, update, delete)
             duration: Operation duration in seconds
             success: Whether operation was successful

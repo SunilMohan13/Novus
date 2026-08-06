@@ -151,8 +151,7 @@ appendonly.aof
 *.lock
 WiredTiger*
 
-# OpenSearch/Elasticsearch
-opensearch/
+# Elasticsearch
 elasticsearch/
 
 # ArangoDB
@@ -302,7 +301,15 @@ local/
 *.retry
 
 # Certificates (Development)
-certs/
+#
+# The contents are excluded rather than the directory, because the directory itself must
+# be tracked: the Dockerfiles COPY it, and COPY of a missing path fails the build. Git
+# cannot re-include anything under an excluded directory, so `certs/` would make the two
+# negations below dead letters. Only documentation is committed; the certificates are
+# per-network and stay local.
+certs/*
+!certs/README.md
+!certs/.gitignore
 certificates/
 
 # Performance Test Results
@@ -319,8 +326,12 @@ load-test-results/
 *.mem
 
 # Core Dumps
-core
-core.*
+# Anchored and narrowed on purpose. Unanchored `core` matched every `app/core/`
+# source package in services/, and `core.*` matched files like core.py, so five
+# tracked-looking source files were silently excluded from git. Linux core dumps
+# are named `core` or `core.<pid>`, which these two patterns still cover.
+/core
+core.[0-9]*
 
 # Generated Documentation
 api-docs/
@@ -374,3 +385,8 @@ celerybeat.pid
 .gcloud/
 .config/gcloud/
 
+
+# Eval artifacts (generated: fixture PDFs, baseline captures, reports)
+evals/fixtures/corpus/
+evals/baseline/
+evals/after/

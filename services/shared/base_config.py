@@ -7,7 +7,7 @@ environment variable support and validation.
 
 import os
 from abc import ABC
-from typing import Dict, Any, Optional, List, Union
+from typing import Dict, Any, Optional, List, Type, Union
 from pydantic import Field, validator
 from pydantic_settings import BaseSettings
 
@@ -88,11 +88,6 @@ class DatabaseConfig(BaseSettings):
     arango_username: Optional[str] = Field(default=None, description="ArangoDB username")
     arango_password: Optional[str] = Field(default=None, description="ArangoDB password")
     arango_database: Optional[str] = Field(default=None, description="ArangoDB database name")
-    
-    # OpenSearch/Elasticsearch configuration
-    opensearch_url: Optional[str] = Field(default=None, description="OpenSearch connection URL")
-    opensearch_username: Optional[str] = Field(default=None, description="OpenSearch username")
-    opensearch_password: Optional[str] = Field(default=None, description="OpenSearch password")
     
     # Weaviate configuration
     weaviate_url: Optional[str] = Field(default=None, description="Weaviate connection URL")
@@ -229,7 +224,7 @@ class ServiceURLConfig(BaseSettings):
 def create_service_config(
     service_name: str,
     config_classes: Optional[List[type]] = None
-) -> BaseServiceConfig:
+) -> Type[BaseServiceConfig]:
     """
     Create a complete service configuration by combining multiple config classes.
     
@@ -238,7 +233,8 @@ def create_service_config(
         config_classes: Additional config classes to include
         
     Returns:
-        Combined configuration instance
+        The combined configuration class. Callers instantiate it themselves,
+        so that pydantic reads the environment at construction time.
     """
     if config_classes is None:
         config_classes = []
@@ -248,14 +244,15 @@ def create_service_config(
         service_name: str = Field(default=service_name)
     
     # Add additional config classes
+    combined: Type[BaseServiceConfig] = ServiceConfig
     for config_class in config_classes:
-        ServiceConfig = type(
+        combined = type(
             'ServiceConfig',
-            (ServiceConfig, config_class),
+            (combined, config_class),
             {}
         )
     
-    return ServiceConfig
+    return combined
 
 
 def get_env_var(key: str, default: Optional[str] = None, required: bool = False) -> Optional[str]:

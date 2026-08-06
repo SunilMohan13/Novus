@@ -136,11 +136,24 @@ class VectorIndexer:
                     return 0
                 
                 # Perform batch indexing
+                expected = len(prepared_data["objects"])
                 indexed_count = await self.manager.batch_insert(
                     class_name,
                     prepared_data["objects"],
                     prepared_data["vectors"]
                 )
+                
+                OBJECTS_INDEXED_TOTAL.labels(collection=class_name).inc(indexed_count)
+                
+                # A batch Weaviate only partly accepted leaves a hole in the index that
+                # nothing downstream can detect, so it is raised rather than returned:
+                # the caller marks the event failed and the message reaches the DLQ
+                # instead of the document being reported as ingested.
+                if indexed_count < expected:
+                    raise RuntimeError(
+                        f"Weaviate accepted only {indexed_count}/{expected} objects for "
+                        f"collection {class_name}; see the preceding rejection log"
+                    )
                 
                 # Record metrics
                 VECTOR_INDEXING_OPERATIONS.labels(
@@ -148,8 +161,6 @@ class VectorIndexer:
                     status="success",
                     collection=class_name
                 ).inc()
-                
-                OBJECTS_INDEXED_TOTAL.labels(collection=class_name).inc(indexed_count)
                 
                 logger.info(
                     f"Successfully indexed {indexed_count}/{len(chunks)} objects "

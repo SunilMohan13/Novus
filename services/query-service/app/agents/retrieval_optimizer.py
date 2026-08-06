@@ -12,6 +12,13 @@ from typing import Dict, Any, List, Optional, Tuple
 from functools import lru_cache
 from datetime import datetime
 
+try:
+    from novus_shared.fusion import reciprocal_rank_fusion
+    from novus_shared.sparse_retriever import create_sparse_retriever
+except ImportError:  # pragma: no cover - local dev fallback
+    from fusion import reciprocal_rank_fusion  # type: ignore
+    from sparse_retriever import create_sparse_retriever  # type: ignore
+
 logger = logging.getLogger(__name__)
 
 
@@ -77,7 +84,7 @@ class ParallelRetrievalOptimizer:
         if plan.get("use_graph", False):
             tasks.append(self._graph_search_task(query, context))
         
-        # Task 3: Full-text search (OpenSearch)
+        # Task 3: Full-text search (Weaviate BM25)
         if plan.get("use_sparse", False):
             tasks.append(self._fulltext_search_task(query, context))
         
@@ -178,11 +185,13 @@ class ParallelRetrievalOptimizer:
                         logger.warning(f"[ParallelRetrieval] Failed to add confidence filter: {e}")
                 
                 # Perform vector search with filters
-                response = collection.query.near_vector(
-                    near_vector=embedding,
-                    limit=top_k * 2,  # Get more results for better ranking
-                    return_metadata=["distance", "score"],
-                    filters=where_filter
+                response = await asyncio.to_thread(
+                    lambda: collection.query.near_vector(
+                        near_vector=embedding,
+                        limit=top_k * 2,  # Get more results for better ranking
+                        return_metadata=["distance", "score"],
+                        filters=where_filter
+                    )
                 )
                 
                 # Convert to standard format
@@ -245,14 +254,16 @@ class ParallelRetrievalOptimizer:
                         }
                 """
                 
-                results = list(self.orchestrator.arango.aql.execute(
-                    aql_query,
-                    bind_vars={
-                        "device": device,
-                        "topic": topic,
-                        "limit": 10
-                    }
-                ))
+                results = await asyncio.to_thread(
+                    lambda: list(self.orchestrator.arango.aql.execute(
+                        aql_query,
+                        bind_vars={
+                            "device": device,
+                            "topic": topic,
+                            "limit": 10
+                        }
+                    ))
+                )
                 
                 logger.debug(f"Graph search returned {len(results)} results")
                 return results
@@ -262,43 +273,31 @@ class ParallelRetrievalOptimizer:
                 return []
     
     async def _fulltext_search_task(self, query: str, context: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Execute full-text search task."""
+        """Execute full-text (BM25) search task against Weaviate."""
         async with self.semaphore:
             try:
-                if not self.orchestrator.os:
+                if not self.orchestrator.weaviate:
                     return []
                 
                 plan = context.get("plan", {})
                 tenant_id = plan.get("tenant_id", "default")
                 
-                # OpenSearch query
-                search_body = {
-                    "query": {
-                        "bool": {
-                            "must": [
-                                {"match": {"text": query}},
-                                {"term": {"tenant_id": tenant_id}}
-                            ]
-                        }
-                    },
-                    "size": 10,
-                    "_source": ["chunk_id", "text", "device", "topic", "score"]
-                }
-                
-                response = self.orchestrator.os.search(
-                    index="document_chunks",
-                    body=search_body
+                collection = self.orchestrator.weaviate.collections.get("DocChunk")
+                retriever = create_sparse_retriever(
+                    backend="weaviate",
+                    collection=collection,
                 )
+                hits = await retriever.search(query, tenant_id=tenant_id, top_k=10)
                 
                 results = []
-                for hit in response.get("hits", {}).get("hits", []):
-                    source = hit["_source"]
+                for hit in hits:
+                    metadata = hit.get("metadata", {})
                     result = {
-                        "chunk_id": source.get("chunk_id"),
-                        "text": source.get("text", ""),
-                        "device": source.get("device", ""),
-                        "topic": source.get("topic", ""),
-                        "score": hit["_score"],
+                        "chunk_id": hit.get("chunk_id"),
+                        "text": hit.get("text", ""),
+                        "device": metadata.get("device", ""),
+                        "topic": metadata.get("topic", ""),
+                        "score": hit.get("score", 0.0),
                         "source": "fulltext_parallel",
                         "result_type": "fulltext_search"
                     }
@@ -364,44 +363,20 @@ class ParallelRetrievalOptimizer:
         Returns:
             Merged and ranked results
         """
-        all_results = []
-        seen_chunks = set()
-        
-        # Add vector results with highest priority
         for result in vector_results:
-            chunk_id = result.get("chunk_id")
-            if chunk_id and chunk_id not in seen_chunks:
-                result["final_score"] = result.get("score", 0.5) * 1.0  # Full weight
-                result["merge_source"] = "vector_primary"
-                all_results.append(result)
-                seen_chunks.add(chunk_id)
-        
-        # Add graph results with medium priority
+            result["merge_source"] = "vector_primary"
         for result in graph_results:
-            chunk_id = result.get("chunk_id")
-            if chunk_id and chunk_id not in seen_chunks:
-                result["final_score"] = result.get("score", 0.5) * 0.8  # Slight penalty
-                result["merge_source"] = "graph_secondary"
-                all_results.append(result)
-                seen_chunks.add(chunk_id)
-        
-        # Add full-text results with lower priority
+            result["merge_source"] = "graph_secondary"
         for result in fulltext_results:
-            chunk_id = result.get("chunk_id")
-            if chunk_id and chunk_id not in seen_chunks:
-                # Normalize OpenSearch scores
-                normalized_score = min(result.get("score", 0) / 10.0, 1.0)
-                result["final_score"] = normalized_score * 0.6  # Lower weight
-                result["merge_source"] = "fulltext_tertiary"
-                all_results.append(result)
-                seen_chunks.add(chunk_id)
-        
-        # Sort by final score and limit results
-        all_results.sort(key=lambda x: x.get("final_score", 0), reverse=True)
-        
-        # Return top results
-        max_results = 20
-        return all_results[:max_results]
+            result["merge_source"] = "fulltext_tertiary"
+
+        ranked_lists = [
+            lst for lst in (vector_results, graph_results, fulltext_results) if lst
+        ]
+        if not ranked_lists:
+            return []
+
+        return reciprocal_rank_fusion(ranked_lists, top_n=20)
     
     async def _fallback_sequential_retrieval(self, context: Dict[str, Any]) -> Dict[str, Any]:
         """Fallback to sequential retrieval if parallel fails."""

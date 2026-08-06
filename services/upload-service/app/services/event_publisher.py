@@ -13,7 +13,7 @@ import time
 from typing import Dict, Any, Optional
 
 from kafka import KafkaProducer
-from kafka.errors import KafkaError, NoBrokersAvailable
+from kafka.errors import KafkaError
 
 from ..config import Settings
 
@@ -72,7 +72,7 @@ class EventPublisher:
                     )
                     logger.info("Event publisher initialized successfully")
                     break
-                except (NoBrokersAvailable, KafkaError, OSError) as e:
+                except (KafkaError, OSError) as e:
                     attempts += 1
                     logger.warning("Kafka not available yet (%s), retrying... (%d)", str(e), attempts)
                     await asyncio.sleep(backoff_seconds)

@@ -6,27 +6,23 @@ middleware for protecting API endpoints.
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Header, HTTPException
-from jose import jwt, JWTError
+from jose import JWTError, jwt
 
 from .settings import get_settings
 
 logger = logging.getLogger(__name__)
 
 
-async def verify_token(authorization: str = Header(default="")) -> str:
+async def verify_token(authorization: str = Header(default="")) -> dict:
     """
     Verify JWT token from Authorization header.
-    
-    Args:
-        authorization: Authorization header value
-        
+
     Returns:
-        str: User email from token payload
-        
+        dict: Token claims including ``sub`` (email) and ``tenant_id``.
+
     Raises:
         HTTPException: If token is invalid or expired
     """
@@ -47,55 +43,68 @@ async def verify_token(authorization: str = Header(default="")) -> str:
             algorithms=[settings.jwt_algorithm]
         )
         
-        # Extract email from payload
-        email: Optional[str] = payload.get("sub")
+        email: str | None = payload.get("sub")
+        tenant_id: str | None = payload.get("tenant_id")
         if not email:
             logger.warning("Token missing 'sub' field")
             raise HTTPException(
                 status_code=401,
                 detail="Invalid token: missing subject"
             )
-        
-        logger.debug(f"Successfully verified token for user: {email}")
-        return email
+        if not tenant_id:
+            logger.warning("Token missing 'tenant_id' claim for user %s", email)
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid token: missing tenant_id"
+            )
+
+        logger.debug("Verified token for user=%s tenant=%s", email, tenant_id)
+        return {"sub": email, "tenant_id": tenant_id}
         
     except JWTError as e:
         logger.warning(f"JWT validation failed: {e}")
         raise HTTPException(
             status_code=401,
             detail="Invalid or expired token"
-        )
+        ) from e
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Unexpected error during token verification: {e}")
         raise HTTPException(
             status_code=500,
             detail="Token verification failed"
-        )
+        ) from e
 
 
-def create_access_token(email: str) -> str:
+def derive_tenant_id(email: str) -> str:
+    """Derive a stable tenant identifier from the authenticated user email."""
+    domain = email.split("@", 1)[-1].lower()
+    return domain.replace(".", "_")
+
+
+def create_access_token(email: str, tenant_id: str | None = None) -> str:
     """
-    Create a new JWT access token.
-    
+    Create a new JWT access token bound to a server-derived tenant_id.
+
     Args:
         email: User email to include in token
-        
+        tenant_id: Optional explicit tenant; derived from email domain if omitted
+
     Returns:
         str: Encoded JWT token
-        
-    Raises:
-        Exception: If token creation fails
     """
     settings = get_settings()
-    
+
     try:
-        # Create token payload
-        expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expires_minutes)
+        expire = datetime.now(UTC) + timedelta(minutes=settings.jwt_expires_minutes)
+        resolved_tenant = tenant_id or derive_tenant_id(email)
         payload = {
             "sub": email,
+            "tenant_id": resolved_tenant,
             "exp": expire,
-            "iat": datetime.now(timezone.utc),
-            "type": "access_token"
+            "iat": datetime.now(UTC),
+            "type": "access_token",
         }
         
         # Encode token
@@ -129,4 +138,21 @@ def get_token_payload(token: str) -> dict:
     except JWTError as e:
         logger.error(f"Failed to decode token payload: {e}")
         raise
+
+
+async def get_current_user(authorization: str = Header(default="")) -> dict:
+    """FastAPI dependency returning verified JWT claims."""
+    return await verify_token(authorization)
+
+
+async def get_current_user_email(authorization: str = Header(default="")) -> str:
+    """FastAPI dependency returning authenticated user email."""
+    claims = await verify_token(authorization)
+    return claims["sub"]
+
+
+async def get_current_tenant_id(authorization: str = Header(default="")) -> str:
+    """FastAPI dependency returning server-bound tenant_id from JWT."""
+    claims = await verify_token(authorization)
+    return claims["tenant_id"]
 

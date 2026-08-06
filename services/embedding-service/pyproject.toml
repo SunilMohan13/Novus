@@ -1,0 +1,23 @@
+[project]
+name = "novus-embedding-service"
+version = "1.0.0"
+description = "Novus embedding generation service"
+requires-python = ">=3.11"
+dependencies = [
+    "novus-shared",
+    "kafka-python>=3.0.9",
+    "pydantic>=2.13.0",
+    "pydantic-settings>=2.14.0",
+    "openai>=2.45.0",
+    "prometheus-client>=0.26.0",
+]
+
+[tool.uv.sources]
+novus-shared = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]

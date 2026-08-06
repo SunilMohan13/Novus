@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dev dependencies
+        run: uv sync --group dev
+      # Scope is the curated modules, not the legacy service internals that
+      # still carry pre-existing violations. Widen as those are cleaned up.
+      - name: Ruff check
+        run: >
+          uv run ruff check
+          tests/ evals/ scripts/
+          services/shared/cache.py
+          services/shared/embedding_config.py
+          services/shared/fusion.py
+          services/shared/kafka_dlq.py
+          services/shared/knowledge_events.py
+          services/shared/otel_instrumentation.py
+          services/shared/prompt_registry.py
+          services/shared/rate_limiter.py
+          services/shared/reranker.py
+          services/shared/sparse_retriever.py
+          services/shared/weaviate_auth.py
+          services/api-gateway/app/security.py
+          services/api-gateway/app/passwords.py
+
+  typecheck:
+    name: Mypy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dev dependencies
+        run: uv sync --group dev
+      # Scoped to newly written modules; legacy services are not yet typed.
+      - name: Mypy check
+        run: uv run mypy services/shared services/query-service/app/graph
+
+  compose:
+    name: Compose validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose syntax
+        run: docker compose -f docker-compose.yaml config --quiet
+        env:
+          JWT_SECRET: ci-validate
+          MONGO_URI: mongodb://ci:ci-validate@mongo:27017/?authSource=admin
+          MONGO_INITDB_ROOT_USERNAME: ci
+          MONGO_INITDB_ROOT_PASSWORD: ci-validate
+          ARANGO_PASSWORD: ci-validate
+          ARANGO_ROOT_PASSWORD: ci-validate
+          MINIO_ROOT_USER: ci
+          MINIO_ROOT_PASSWORD: ci-validate
+          MINIO_ACCESS_KEY: ci
+          MINIO_SECRET_KEY: ci-validate
+          GRAFANA_ADMIN_PASSWORD: ci-validate
+          WEAVIATE_API_KEY: ci-validate
+          LITELLM_MASTER_KEY: ci-validate
+      # Tags are mutable; digests make deployments reproducible.
+      - name: Enforce digest-pinned images
+        run: python3 scripts/pin_image_digests.py --check
+      # A service calling setup_otel() without these pins traces nothing.
+      - name: Enforce OpenTelemetry pins on instrumented services
+        run: python3 scripts/sync_otel_requirements.py --check
+      # A repeated key resolves to its last occurrence, silently shadowing values.
+      - name: Check env.example for duplicate keys
+        run: python3 scripts/check_env_example.py
+
+  test:
+    name: Pytest
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dev dependencies
+        run: uv sync --group dev
+      - name: Run unit tests
+        run: uv run pytest tests/ -v --tb=short
+        env:
+          JWT_SECRET: ci-test-secret
+          UPLOAD_SERVICE_URL: http://localhost:8001
+          QUERY_SERVICE_URL: http://localhost:8002
+          COLLECTION_REGISTRY_URL: http://localhost:8003
+          WEAVIATE_URL: http://localhost:8080
+          ARANGO_URL: http://localhost:8529
+          ARANGO_PASSWORD: test
+          MONGO_URI: mongodb://localhost:27017
+
+  integration:
+    name: Integration (testcontainers)
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dev dependencies
+        run: uv sync --group dev
+      # ubuntu-latest runners ship a running Docker daemon.
+      - name: Run testcontainers integration tests
+        run: uv run pytest tests/integration -m testcontainers -v
+        env:
+          JWT_SECRET: ci-test-secret
+
+  ragas-eval:
+    name: Ragas eval (offline gate)
+    runs-on: ubuntu-latest
+    needs: test
+    continue-on-error: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --group dev
+      - name: Run offline Ragas harness
+        run: uv run python evals/ragas_eval.py --offline
+
+  bandit:
+    name: Bandit (optional)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --group dev
+      - name: Run Bandit security scan
+        run: uv run bandit -r services/shared services/api-gateway/app -ll
+
+  pip-audit:
+    name: pip-audit (optional)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --group dev
+      - name: Audit dependencies
+        run: uv run pip-audit

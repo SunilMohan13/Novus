@@ -96,7 +96,11 @@ class StatusTracker:
     and real-time progress monitoring for all upload and processing operations.
     """
     
-    def __init__(self, redis_url: str = None, metrics: Optional[PrometheusMetrics] = None):
+    def __init__(
+        self,
+        redis_url: Optional[str] = None,
+        metrics: Optional[PrometheusMetrics] = None,
+    ):
         """
         Initialize the status tracker.
         
@@ -115,7 +119,7 @@ class StatusTracker:
         self.active_uploads_key = "active_uploads"
         
         # Performance tracking
-        self.operation_counts = {}
+        self.operation_counts: Dict[str, int] = {}
         self.last_cleanup = datetime.now(timezone.utc)
 
     async def initialize(self):

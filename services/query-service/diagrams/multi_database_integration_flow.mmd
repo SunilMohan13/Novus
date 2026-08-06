@@ -2,7 +2,7 @@ sequenceDiagram
     participant Orch as Orchestrator
     participant WV as Weaviate
     participant AR as ArangoDB
-    participant OS as OpenSearch
+    participant BM as Weaviate BM25
     participant Fusion as Result Fusion
 
     par Vector Search
@@ -12,8 +12,8 @@ sequenceDiagram
         Orch->>AR: Graph traversal query
         AR-->>Orch: Related entities/concepts
     and Full-Text Search
-        Orch->>OS: Text search with filters
-        OS-->>Orch: Keyword-matched results
+        Orch->>BM: Text search with filters
+        BM-->>Orch: Keyword-matched results
     end
     
     Orch->>Fusion: Combine all results

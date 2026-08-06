@@ -77,7 +77,9 @@ class Settings(BaseSettings):
         "retries": 3,
         "retry_backoff_ms": 100,
         "max_request_size": 10485760,  # 10MB max message size
-        "buffer_memory": 33554432,     # 32MB buffer memory
+        # No buffer_memory: kafka-python never accepted it (it is a Java client setting),
+        # and 3.x rejects unknown keys outright instead of ignoring them, so passing it
+        # made the producer constructor raise and took the worker down at startup.
         "batch_size": 16384,           # 16KB batch size for efficiency
         "linger_ms": 5,                # Wait 5ms to batch messages
     }
@@ -85,6 +87,11 @@ class Settings(BaseSettings):
     # Redis configuration
     redis_url: str
     
+    # Embedding provider selection (single source of truth, shared with query-service).
+    # "openai" -> use the OpenAI model and fail loudly if OpenAI is unavailable.
+    # "local"  -> use the local SentenceTransformer model only (offline, no OpenAI).
+    embedding_provider: str = Field(default="openai", description="Embedding provider: openai | local")
+
     # Embedding models configuration
     primary_embedding_model: str = Field(default=DEFAULT_PRIMARY_MODEL, description="Primary embedding model")
     fallback_embedding_model: str = Field(default=DEFAULT_FALLBACK_MODEL, description="Fallback embedding model")
@@ -160,6 +167,14 @@ class Settings(BaseSettings):
             raise ValueError("Batch sizes cannot exceed 1000")
         return v
     
+    @validator('embedding_provider')
+    def validate_embedding_provider(cls, v: str) -> str:
+        """Validate the embedding provider is one of the supported single-provider values."""
+        normalized = (v or "").strip().lower()
+        if normalized not in ("openai", "local"):
+            raise ValueError("embedding_provider must be one of: openai, local")
+        return normalized
+
     @validator('primary_embedding_model', 'fallback_embedding_model', 'tertiary_embedding_model')
     def validate_embedding_models(cls, v: str, values: Dict[str, Any]) -> str:
         """Validate embedding model names."""
@@ -205,6 +220,19 @@ class Settings(BaseSettings):
             raise ValueError("Memory limit cannot exceed 32GB")
         return v
     
+    def active_embedding_model(self) -> str:
+        """Return the embedding model to use based on the configured provider.
+
+        This is the single source of truth for which model ingestion embeds with,
+        and it must match the model the query-service embeds with for a given
+        EMBEDDING_PROVIDER value:
+        - "local"  -> local SentenceTransformer model (fallback_embedding_model)
+        - "openai" -> OpenAI model (primary_embedding_model)
+        """
+        if self.embedding_provider == "local":
+            return self.fallback_embedding_model
+        return self.primary_embedding_model
+
     class Config:
         """Pydantic configuration."""
         env_file = ".env"

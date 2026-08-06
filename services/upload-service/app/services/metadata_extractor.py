@@ -140,6 +140,49 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def _env_int(name: str, default: int) -> int:
+    """Read an integer tuning knob from the environment, falling back on bad input."""
+    try:
+        return int(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
+
+# =============================================================================
+# Tuning Constants
+# =============================================================================
+#
+# SINGLE_CALL_WORD_LIMIT is the pipeline's most important number. Below it, a document
+# is small enough that a deterministic digest of its own text is a faithful stand-in for
+# per-chunk LLM summaries, so document metadata is produced in exactly one LLM call.
+#
+# Above it, the map-reduce path runs: selected chunks are summarised individually and
+# those summaries feed the same synthesis prompt.
+#
+# The limit exists because per-chunk calls were nearly free of value on small documents.
+# Once document synthesis succeeds, DocumentAggregator sources main_topic, document_type,
+# domain, summary and sub_topics from it, so on a 6-page paper the eight preceding chunk
+# calls only slightly improved the input of the ninth. 12000 words is roughly 25 pages of
+# prose, and the digest of a document that size still fits a normal context window.
+SINGLE_CALL_WORD_LIMIT = _env_int("METADATA_SINGLE_CALL_WORD_LIMIT", 12000)
+
+# Ceiling on per-chunk LLM calls in the map-reduce path.
+MAX_LLM_CHUNKS = _env_int("METADATA_MAX_LLM_CHUNKS", 12)
+
+# Per-chunk calls are independent, so they run concurrently. The bound protects the
+# shared llm-service from a burst when a large manual arrives.
+LLM_CHUNK_CONCURRENCY = _env_int("METADATA_LLM_CONCURRENCY", 4)
+
+CHUNK_LLM_TIMEOUT_SECONDS = _env_int("METADATA_CHUNK_TIMEOUT", 30)
+DOC_SYNTHESIS_TIMEOUT_SECONDS = _env_int("METADATA_SYNTHESIS_TIMEOUT", 60)
+
+# Digest sizing for the single-call content representation.
+DIGEST_CHAR_BUDGET = _env_int("METADATA_DIGEST_CHAR_BUDGET", 18000)
+MIN_DIGEST_CHARS_PER_CHUNK = 300
+MAX_DIGEST_SECTIONS = 40
+MAX_OUTLINE_ITEMS = 25
+
+
 # =============================================================================
 # Data Classes for Type Safety
 # =============================================================================
@@ -509,13 +552,44 @@ class DeterministicExtractor:
         self.nlp = None
         self.keyword_extractor = None
         
-        # Load spaCy if available
+        # Load spaCy if available.
+        #
+        # The model is no longer installed as a pip wheel -- it is ~590MB and was
+        # baked into every layer of the image. It now lives on the shared
+        # novus_model_cache volume under $SPACY_DATA, downloaded once by the
+        # model-warmer service.
+        #
+        # Both lookups are attempted, in this order:
+        #   1. $SPACY_DATA/<name>, the volume location.
+        #   2. The bare model name, which resolves only if the wheel happens to be
+        #      installed. Kept so a locally built image with the old requirements,
+        #      or a developer who ran `python -m spacy download`, still works.
+        #
+        # A failure here is logged as a warning rather than raised, matching the
+        # previous behaviour: extract_features() degrades to regex-only anchors
+        # when self.nlp is None instead of failing the upload.
         if SPACY_AVAILABLE:
-            try:
-                self.nlp = spacy.load("en_core_web_lg")
-                self.logger.info("[Stage 3] Loaded spaCy model: en_core_web_lg")
-            except Exception as e:
-                self.logger.warning(f"[Stage 3] Failed to load spaCy: {e}")
+            model_name = os.getenv("SPACY_MODEL", "en_core_web_lg")
+            spacy_data = os.getenv("SPACY_DATA", "/models/spacy")
+            candidates = [os.path.join(spacy_data, model_name), model_name]
+
+            for candidate in candidates:
+                if os.path.isabs(candidate) and not os.path.isdir(candidate):
+                    continue
+                try:
+                    self.nlp = spacy.load(candidate)
+                    self.logger.info(f"[Stage 3] Loaded spaCy model: {candidate}")
+                    break
+                except Exception as e:
+                    self.logger.debug(f"[Stage 3] spaCy load failed for {candidate}: {e}")
+
+            if self.nlp is None:
+                self.logger.warning(
+                    f"[Stage 3] Failed to load spaCy model {model_name!r}. Tried "
+                    f"{candidates}. NER-based anchors are disabled; extraction "
+                    f"falls back to regex only. If this is unexpected, check that "
+                    f"the model-warmer service populated {spacy_data}."
+                )
         
         # Load YAKE if available
         if YAKE_AVAILABLE:
@@ -854,7 +928,7 @@ class ChunkComplexityClassifier:
         self,
         chunks: List[DocumentChunk],
         features_list: List[DeterministicFeatures],
-        max_llm_chunks: int = 25
+        max_llm_chunks: int = MAX_LLM_CHUNKS
     ) -> Dict[str, Any]:
         """
         Select which chunks should be processed with LLM.
@@ -891,10 +965,16 @@ class ChunkComplexityClassifier:
         for c in complex_chunks:
             llm_chunk_indices.add(c["chunk_index"])
         
-        # 2. Always process strategic positions (first/last)
-        for i in range(min(5, total_chunks)):
+        # 2. Always process strategic positions (first/last).
+        #
+        # The head and tail counts scale with the budget rather than being a fixed
+        # first-5/last-3. The fixed floor selected every chunk of any document with 8 or
+        # fewer chunks, which is how a 6-page paper ended up making a call per chunk.
+        head = max(1, min(3, max_llm_chunks // 4))
+        tail = max(1, min(2, max_llm_chunks // 6))
+        for i in range(min(head, total_chunks)):
             llm_chunk_indices.add(i)
-        for i in range(max(0, total_chunks - 3), total_chunks):
+        for i in range(max(0, total_chunks - tail), total_chunks):
             llm_chunk_indices.add(i)
         
         # 3. Sample from MODERATE chunks based on importance
@@ -996,38 +1076,50 @@ RULES:
 3. Keep summary to 1-2 sentences (15-30 words)
 4. Sub_topics: max 5 items, each 2-5 words
 5. Key_points: max 5 bullet points from chunk
-6. If chunk is a table, set document_type="table", extract key-value pairs in key_points
+6. If chunk is a table, extract its key-value pairs in key_points
 7. Never fabricate DOIs, citations, or specific dates not in text
 8. Be conservative with confidence - if uncertain, use values 0.3-0.5
 
 Return ONLY the JSON, no explanation or markdown formatting."""
 
 
-DOCUMENT_SYNTHESIS_PROMPT = """You are synthesizing document-level metadata from a large technical document.
+# One prompt serves both synthesis paths. In the single-call path {key_chunks_summary}
+# holds a deterministic section digest (headings plus their opening sentences); in the
+# map-reduce path it holds per-chunk LLM summaries. The model does not need to know
+# which, so there is only one prompt and one parser to keep correct.
+#
+# sub_topics is requested here rather than aggregated from chunk results, because the
+# chunk-level values were collected into a set() and truncated arbitrarily. Asking the
+# synthesis call for them makes the field ordered, deduplicated and document-scoped.
+DOCUMENT_SYNTHESIS_PROMPT = """You are synthesizing document-level metadata from a document.
 
 DOCUMENT INFORMATION:
 - Title: {doc_title}
 - Author: {doc_author}
 - Pages: {page_count}
 
-TABLE OF CONTENTS:
+OUTLINE / SECTION HEADINGS:
 {toc_summary}
 
-KEY SECTIONS SUMMARY:
+DOCUMENT CONTENT:
 {key_chunks_summary}
 
-EXTRACTED ENTITIES:
+EXTRACTED KEYWORDS (statistical, verified):
+{keyword_sample}
+
+EXTRACTED ENTITIES (NER, verified):
 {entity_sample}
 
-EXTRACTED DATES:
+EXTRACTED DATES (verified):
 {date_sample}
 
 TASK:
-Based on the above condensed information, provide comprehensive document-level metadata. Return ONLY valid JSON with high confidence scores (0.8-1.0) for fields you're certain about.
+Based on the above information, provide comprehensive document-level metadata. Return ONLY valid JSON with high confidence scores (0.8-1.0) for fields you're certain about.
 
 SCHEMA:
 {{
   "main_topic": {{"value": string, "confidence": float, "source": "document_synthesis"}},
+  "sub_topics": [string] (5-8 specific sub-topics covered, each 2-6 words),
   "document_type": {{"value": "report|paper|manual|invoice|policy|book|guide|specification|reference|contract|presentation|other", "confidence": float}},
   "domain": {{"value": "healthcare|finance|legal|technology|education|science|business|engineering|networking|music|arts|literature|other", "confidence": float}},
   "technical_level": {{"value": "beginner|intermediate|advanced|expert", "confidence": float}},
@@ -1039,11 +1131,13 @@ SCHEMA:
 }}
 
 RULES:
-1. Use the TOC and section summaries to infer main topic and themes
-2. For technical manuals, set technical_level=advanced/expert and tone=technical/instructional
-3. Provide specific main_topic (e.g., "BGP routing configuration on 8000 series routers")
+1. Use the outline and content to infer main topic, sub-topics and themes
+2. Provide a specific main_topic naming the actual subject, not a generic category
+   (e.g. "BGP routing configuration on 8000 series routers", not "networking")
+3. sub_topics must be distinct from each other and from main_topic
 4. overall_summary should capture the document's purpose and scope
-5. Be confident - this is document-level synthesis with substantial evidence
+5. For a research paper, main_topic is the contribution, not the field
+6. Never invent findings, numbers or names that are not in the content above
 
 Return ONLY the JSON, no explanation."""
 
@@ -1116,7 +1210,7 @@ class LLMMetadataInferencer:
                 self.logger.debug(f"[Stage 4] LLM call attempt {attempt + 1}/3 for chunk {chunk.id}")
                 response = await asyncio.wait_for(
                     self._call_llm(prompt),
-                    timeout=30.0
+                    timeout=CHUNK_LLM_TIMEOUT_SECONDS
                 )
                 llm_response = self._parse_llm_response(response)
                 break
@@ -1309,17 +1403,21 @@ class LLMMetadataInferencer:
     async def infer_document_metadata(
         self,
         layout_doc: LayoutDocument,
-        chunk_samples: List[Tuple[DocumentChunk, ChunkMetadata]],
-        all_features: List[DeterministicFeatures]
+        chunks: List[DocumentChunk],
+        all_features: List[DeterministicFeatures],
+        chunk_samples: Optional[List[Tuple[DocumentChunk, ChunkMetadata]]] = None
     ) -> Dict[str, Any]:
         """
-        Synthesize document-level metadata using strategic LLM call.
-        
+        Synthesize document-level metadata in a single LLM call.
+
         Args:
             layout_doc: Full layout document with TOC and metadata
-            chunk_samples: Sample of processed chunks with their metadata
-            all_features: All deterministic features for entity/date consolidation
-            
+            chunks: All document chunks, used for the content digest
+            all_features: Deterministic features per chunk, used for the verified anchors
+            chunk_samples: Per-chunk LLM results, when the map-reduce path ran. When
+                omitted the content digest is built deterministically from `chunks`,
+                which is what makes the single-call path possible.
+
         Returns:
             Document-level metadata dictionary
         """
@@ -1329,15 +1427,18 @@ class LLMMetadataInferencer:
         self.logger.info("[Stage 4+] Generating document-level metadata synthesis...")
         
         # Build condensed document representation
-        doc_repr = self._build_document_representation(layout_doc, chunk_samples)
+        doc_repr = self._build_document_representation(
+            layout_doc, chunks, all_features, chunk_samples
+        )
         
         # Build prompt for document-level synthesis
         prompt = DOCUMENT_SYNTHESIS_PROMPT.format(
-            doc_title=layout_doc.metadata.get("title", "Untitled"),
-            doc_author=layout_doc.metadata.get("author", "Unknown"),
+            doc_title=layout_doc.metadata.get("title") or "Untitled",
+            doc_author=layout_doc.metadata.get("author") or "Unknown",
             page_count=layout_doc.page_count,
             toc_summary=doc_repr["toc_summary"],
             key_chunks_summary=doc_repr["chunks_summary"],
+            keyword_sample=doc_repr["keyword_sample"],
             entity_sample=doc_repr["entity_sample"],
             date_sample=doc_repr["date_sample"]
         )
@@ -1346,7 +1447,7 @@ class LLMMetadataInferencer:
         try:
             response = await asyncio.wait_for(
                 self._call_llm(prompt),
-                timeout=45.0
+                timeout=DOC_SYNTHESIS_TIMEOUT_SECONDS
             )
             doc_metadata = self._parse_llm_response(response)
             self.logger.info("[Stage 4+] Document-level synthesis complete")
@@ -1358,55 +1459,102 @@ class LLMMetadataInferencer:
     def _build_document_representation(
         self,
         layout_doc: LayoutDocument,
-        chunk_samples: List[Tuple[DocumentChunk, ChunkMetadata]]
+        chunks: List[DocumentChunk],
+        all_features: List[DeterministicFeatures],
+        chunk_samples: Optional[List[Tuple[DocumentChunk, ChunkMetadata]]] = None
     ) -> Dict[str, str]:
         """Build condensed representation for document-level synthesis."""
         
-        # TOC summary
-        toc_summary = "No TOC available"
+        # Outline: real TOC if the PDF has one, otherwise the detected headings. Papers
+        # and scanned documents almost never carry a TOC, so falling back to headings is
+        # what gives the model an outline at all for those.
+        toc_summary = "No outline available"
         if layout_doc.toc:
-            toc_items = []
-            for item in layout_doc.toc[:15]:  # First 15 TOC entries
-                toc_items.append(f"- {item['title']} (page {item['page']})")
-            toc_summary = "\n".join(toc_items)
+            toc_summary = "\n".join(
+                f"- {item['title']} (page {item['page']})" for item in layout_doc.toc[:MAX_OUTLINE_ITEMS]
+            )
+        else:
+            headings = [
+                b.text.strip().replace("\n", " ")
+                for b in layout_doc.blocks
+                if b.block_type == "heading" and b.text.strip()
+            ]
+            if headings:
+                toc_summary = "\n".join(f"- {h}" for h in headings[:MAX_OUTLINE_ITEMS])
         
-        # Chunk summaries
-        chunk_summaries = []
-        for chunk, metadata in chunk_samples[:10]:  # Max 10 chunks
-            summary = metadata.summary
-            if summary and isinstance(summary, dict):
-                summary_text = summary.get("value", "")
-                if summary_text:
-                    chunk_summaries.append(f"- Page {chunk.page_num}: {summary_text}")
-            elif metadata.main_topic and isinstance(metadata.main_topic, dict):
-                topic = metadata.main_topic.get("value", "")
-                if topic:
-                    chunk_summaries.append(f"- Page {chunk.page_num}: Topic - {topic}")
+        if chunk_samples is not None:
+            chunks_summary = self._summaries_digest(chunk_samples)
+        else:
+            chunks_summary = self._content_digest(chunks)
         
-        chunks_summary = "\n".join(chunk_summaries) if chunk_summaries else "No summaries available"
+        # Verified anchors come from the deterministic features of every chunk, not just
+        # the LLM-processed ones, so they are identical on both paths.
+        keyword_counter: Counter = Counter()
+        entity_counter: Counter = Counter()
+        all_dates: List[str] = []
+        for features in all_features:
+            keyword_counter.update(kw for kw in features.keywords if kw)
+            entity_counter.update(e.get("text", "") for e in features.entities if e.get("text"))
+            all_dates.extend(d.get("raw", "") for d in features.dates if d.get("raw"))
         
-        # Entity sample (most common entities)
-        all_entities = []
-        for _, metadata in chunk_samples:
-            all_entities.extend(metadata.entities)
-        
-        entity_counter = Counter([e.get("text", "") for e in all_entities if e.get("text")])
-        top_entities = entity_counter.most_common(15)
-        entity_sample = ", ".join([e for e, _ in top_entities]) if top_entities else "No entities"
-        
-        # Date sample
-        all_dates = []
-        for _, metadata in chunk_samples:
-            all_dates.extend(metadata.dates)
-        
-        date_sample = ", ".join([d.get("raw", "") for d in all_dates[:10]]) if all_dates else "No dates"
+        keyword_sample = ", ".join(kw for kw, _ in keyword_counter.most_common(15)) or "No keywords"
+        entity_sample = ", ".join(e for e, _ in entity_counter.most_common(15)) or "No entities"
+        date_sample = ", ".join(dict.fromkeys(all_dates))[:500] or "No dates"
         
         return {
             "toc_summary": toc_summary,
             "chunks_summary": chunks_summary,
+            "keyword_sample": keyword_sample,
             "entity_sample": entity_sample,
             "date_sample": date_sample
         }
+    
+    def _summaries_digest(
+        self,
+        chunk_samples: List[Tuple[DocumentChunk, ChunkMetadata]]
+    ) -> str:
+        """Digest built from per-chunk LLM summaries (map-reduce path)."""
+        lines = []
+        for chunk, metadata in chunk_samples[:MAX_DIGEST_SECTIONS]:
+            summary = metadata.summary
+            if isinstance(summary, dict) and summary.get("value"):
+                lines.append(f"- Page {chunk.page_num}: {summary['value']}")
+            elif isinstance(metadata.main_topic, dict) and metadata.main_topic.get("value"):
+                lines.append(f"- Page {chunk.page_num}: Topic - {metadata.main_topic['value']}")
+        return "\n".join(lines) if lines else "No summaries available"
+    
+    def _content_digest(self, chunks: List[DocumentChunk]) -> str:
+        """
+        Digest built from the document text itself (single-call path).
+
+        The opening of each chunk carries the section's thesis, so a fixed prefix per
+        chunk buys most of the signal a per-chunk LLM summary would have produced — at no
+        additional call. The prefix budget shrinks as the chunk count grows so that the
+        digest stays inside the same token envelope for a 6-page paper and a 300-page
+        manual, which is what lets one prompt serve both.
+        """
+        if not chunks:
+            return "No content available"
+        
+        per_chunk_chars = max(
+            MIN_DIGEST_CHARS_PER_CHUNK,
+            DIGEST_CHAR_BUDGET // max(len(chunks), 1)
+        )
+        
+        lines = []
+        for chunk in chunks[:MAX_DIGEST_SECTIONS]:
+            text = " ".join(chunk.text.split())
+            if not text:
+                continue
+            excerpt = text[:per_chunk_chars]
+            if len(text) > per_chunk_chars:
+                excerpt += "..."
+            heading = chunk.context.get("prev_heading", "") or ""
+            heading = " ".join(heading.split())[:80]
+            label = f"Page {chunk.page_num}" + (f" / {heading}" if heading else "")
+            lines.append(f"[{label}] {excerpt}")
+        
+        return "\n\n".join(lines) if lines else "No content available"
 
 
 # =============================================================================
@@ -1555,6 +1703,8 @@ class DocumentAggregator:
         self,
         chunk_metadatas: List[Tuple[ChunkMetadata, Provenance]],
         layout_doc: LayoutDocument,
+        features_list: List[DeterministicFeatures],
+        chunks: List[DocumentChunk],
         doc_synthesis: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
@@ -1563,6 +1713,8 @@ class DocumentAggregator:
         Args:
             chunk_metadatas: List of (ChunkMetadata, Provenance) tuples
             layout_doc: Original layout document
+            features_list: Deterministic features per chunk, for language and citations
+            chunks: Chunks, for the true word count
             doc_synthesis: Optional document-level LLM synthesis results
             
         Returns:
@@ -1587,23 +1739,14 @@ class DocumentAggregator:
         self.logger.info(f"[Stage 7] Processing {len(llm_metadatas)} LLM chunks, "
                         f"{len(deterministic_metadatas)} deterministic-only chunks")
         
-        # If document synthesis is available, prefer it for high-level metadata
-        if doc_synthesis:
-            self.logger.info("[Stage 7] Using document-level synthesis for primary metadata")
-            main_topics = doc_synthesis.get("main_topic")
-            document_type = doc_synthesis.get("document_type")
-            domain = doc_synthesis.get("domain")
-            summary = doc_synthesis.get("overall_summary")
-            
-            # Boost confidence for synthesis results
-            if main_topics and isinstance(main_topics, dict):
-                main_topics["confidence"] = min(1.0, main_topics.get("confidence", 0.8) + 0.1)
-        else:
-            # Fall back to chunk aggregation (weighted towards LLM chunks)
-            main_topics = self._aggregate_topics_weighted(llm_metadatas, deterministic_metadatas)
-            document_type = self._aggregate_document_type_weighted(llm_metadatas, deterministic_metadatas)
-            domain = self._aggregate_domain_weighted(llm_metadatas, deterministic_metadatas)
-            summary = self._create_summary(metadatas)
+        primary = self._select_primary_fields(
+            metadatas, llm_metadatas, deterministic_metadatas, doc_synthesis
+        )
+        main_topics = primary["main_topics"]
+        document_type = primary["document_type"]
+        domain = primary["domain"]
+        summary = primary["summary"]
+        sub_topics = primary["sub_topics"]
         
         # Aggregate entities (use all chunks - deterministic features are reliable)
         key_entities = self._aggregate_entities(metadatas)
@@ -1623,19 +1766,27 @@ class DocumentAggregator:
         else:
             confidence_overall = sum(m.confidence_overall for m in metadatas) / len(metadatas) if metadatas else 0.5
         
-        # Count words
-        word_count = sum(m.confidence_overall * 500 for m in metadatas)  # Rough estimate
+        # Real word count from the chunks. This was previously
+        # sum(confidence_overall * 500), i.e. a confidence score scaled by 500 rather than
+        # a count of words, so the reported figure was unrelated to document length.
+        word_count = sum(chunk.word_count for chunk in chunks)
         
         document_metadata = {
             "main_topics": main_topics,
-            "sub_topics": self._extract_subtopics(metadatas),
+            "sub_topics": sub_topics,
+            "key_themes": self._normalize_string_list(
+                doc_synthesis.get("key_themes") if doc_synthesis else None
+            ),
             "document_type": document_type,
             "domain": domain,
-            "language": self._get_primary_language(metadatas),
+            "technical_level": doc_synthesis.get("technical_level") if doc_synthesis else None,
+            "target_audience": doc_synthesis.get("target_audience") if doc_synthesis else None,
+            "language": self._get_primary_language(features_list),
             "page_count": layout_doc.page_count,
-            "word_count": int(word_count),
+            "word_count": word_count,
             "date_range": date_range,
             "key_entities": key_entities,
+            "identifiers": self._aggregate_identifiers(features_list, layout_doc),
             "summary": summary,
             "confidence_overall": round(confidence_overall, 3)
         }
@@ -1643,6 +1794,49 @@ class DocumentAggregator:
         self.logger.info(f"[Stage 7] Aggregation completed in {time.time() - start_time:.2f}s")
         
         return document_metadata
+    
+    def _select_primary_fields(
+        self,
+        metadatas: List[ChunkMetadata],
+        llm_metadatas: List[ChunkMetadata],
+        deterministic_metadatas: List[ChunkMetadata],
+        doc_synthesis: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """
+        Choose the high-level fields, preferring document synthesis over chunk voting.
+
+        Synthesis sees the whole document at once, so its answers are coherent; the chunk
+        aggregation below is a genuine fallback for when the synthesis call failed or LLM
+        inference is disabled entirely.
+        """
+        if not doc_synthesis:
+            return {
+                "main_topics": self._aggregate_topics_weighted(llm_metadatas, deterministic_metadatas),
+                "document_type": self._aggregate_document_type_weighted(llm_metadatas, deterministic_metadatas),
+                "domain": self._aggregate_domain_weighted(llm_metadatas, deterministic_metadatas),
+                "summary": self._create_summary(metadatas),
+                "sub_topics": self._extract_subtopics(metadatas),
+            }
+        
+        self.logger.info("[Stage 7] Using document-level synthesis for primary metadata")
+        main_topics = doc_synthesis.get("main_topic")
+        
+        # Boost confidence for synthesis results
+        if isinstance(main_topics, dict):
+            main_topics["confidence"] = min(1.0, main_topics.get("confidence", 0.8) + 0.1)
+        
+        # Sub-topics come from synthesis, which sees the whole document. The chunk-level
+        # fallback collected them into a set(), so ordering was arbitrary and the
+        # truncation to 8 dropped items unpredictably.
+        sub_topics = self._normalize_string_list(doc_synthesis.get("sub_topics"))
+        
+        return {
+            "main_topics": main_topics,
+            "document_type": doc_synthesis.get("document_type"),
+            "domain": doc_synthesis.get("domain"),
+            "summary": doc_synthesis.get("overall_summary"),
+            "sub_topics": sub_topics or self._extract_subtopics(metadatas),
+        }
     
     def _aggregate_entities(self, metadatas: List[ChunkMetadata]) -> List[Dict[str, Any]]:
         """Aggregate entities across chunks."""
@@ -1717,11 +1911,98 @@ class DocumentAggregator:
                         return list(subtopics)
         return list(subtopics)
     
-    def _get_primary_language(self, metadatas: List[ChunkMetadata]) -> Dict[str, Any]:
-        """Get primary language (assume all chunks same language)."""
-        # Simple approach: return "en" with high confidence
-        # Could be improved by analyzing deterministic features
-        return {"value": "en", "confidence": 0.9}
+    def _get_primary_language(self, features_list: List[DeterministicFeatures]) -> Dict[str, Any]:
+        """
+        Get primary language by majority vote over per-chunk detection.
+
+        This used to return a hardcoded {"en", 0.9} while langdetect ran on every chunk
+        and its result was discarded, so any non-English document was mislabelled.
+        """
+        votes: Counter = Counter()
+        confidences = defaultdict(list)
+        
+        for features in features_list:
+            code = (features.language or {}).get("code")
+            if code:
+                votes[code] += 1
+                confidences[code].append((features.language or {}).get("confidence", 0.5))
+        
+        if not votes:
+            return {"value": "unknown", "confidence": 0.0}
+        
+        code, count = votes.most_common(1)[0]
+        # Confidence combines the detector's own certainty with how consistently the
+        # document voted for this language.
+        detector_confidence = sum(confidences[code]) / len(confidences[code])
+        agreement = count / sum(votes.values())
+        return {
+            "value": code,
+            "confidence": round(detector_confidence * agreement, 3)
+        }
+    
+    def _aggregate_identifiers(
+        self,
+        features_list: List[DeterministicFeatures],
+        layout_doc: LayoutDocument
+    ) -> Dict[str, Any]:
+        """
+        Collect document identifiers: DOIs, arXiv IDs, embedded title and author.
+
+        DeterministicExtractor already extracted citations per chunk, but nothing ever
+        read them: they were not in `essential_fields`, so DOIs on an academic paper were
+        parsed and then dropped. They are strong retrieval keys, so they are surfaced here.
+        """
+        dois, arxiv_ids = [], []
+        for features in features_list:
+            for citation in features.citations:
+                if citation.startswith("10."):
+                    dois.append(citation.rstrip(".,;"))
+                elif citation.lower().startswith("arxiv:"):
+                    arxiv_ids.append(citation)
+        
+        identifiers: Dict[str, Any] = {}
+        if dois:
+            identifiers["doi"] = list(dict.fromkeys(dois))[:5]
+        if arxiv_ids:
+            identifiers["arxiv"] = list(dict.fromkeys(arxiv_ids))[:5]
+        
+        embedded_title = (layout_doc.metadata.get("title") or "").strip()
+        embedded_author = (layout_doc.metadata.get("author") or "").strip()
+        if embedded_title:
+            identifiers["embedded_title"] = embedded_title
+        if embedded_author:
+            identifiers["embedded_author"] = embedded_author
+        
+        return identifiers
+    
+    @staticmethod
+    def _normalize_string_list(value: Any, limit: int = 8) -> List[str]:
+        """
+        Coerce an LLM list field to clean, deduplicated strings.
+
+        The model returns either plain strings or {"value": ...} objects depending on the
+        field, so both shapes are accepted rather than trusting one.
+        """
+        if not isinstance(value, list):
+            return []
+        
+        seen = set()
+        result = []
+        for item in value:
+            if isinstance(item, dict):
+                text = item.get("value") or item.get("text") or ""
+            else:
+                text = item
+            if not isinstance(text, str):
+                continue
+            text = " ".join(text.split())
+            key = text.lower()
+            if text and key not in seen:
+                seen.add(key)
+                result.append(text)
+                if len(result) >= limit:
+                    break
+        return result
     
     def _aggregate_topics_weighted(
         self,
@@ -1875,79 +2156,53 @@ class MetadataExtractor:
                 features = self.deterministic_extractor.extract_features(chunk)
                 features_list.append(features)
             
-            # Stage 3.5: Intelligent routing - select chunks for LLM processing
-            routing_decision = self.complexity_classifier.select_chunks_for_llm(
-                chunks, features_list, max_llm_chunks=25
+            # Stage 3.5: Decide the synthesis strategy.
+            #
+            # Small documents take the single-call path: no per-chunk LLM calls at all,
+            # because document synthesis is what actually populates the output and it can
+            # read a deterministic digest of the text directly.
+            strategy, routing_decision, llm_chunk_indices = self._choose_strategy(
+                chunks, features_list
             )
             
-            llm_chunk_indices = set(routing_decision["llm_chunk_indices"])
-            
             # Stages 4-6: Process chunks (LLM or deterministic-only based on routing)
-            chunk_results = []
-            llm_call_count = 0
+            chunk_results = await self._process_chunks(
+                chunks, features_list, llm_chunk_indices, layout_doc, filename
+            )
+            llm_call_count = len(llm_chunk_indices)
             
-            for i, (chunk, features) in enumerate(zip(chunks, features_list)):
-                chunk_start = time.time()
-                
-                context = {
-                    "chunk_index": i,
-                    "total_chunks": len(chunks),
-                    "document_title": layout_doc.metadata.get("title", filename)
-                }
-                
-                # Stage 4: LLM Metadata Inference (selective based on routing)
-                if i in llm_chunk_indices and self.use_llm:
-                    # Process with LLM
-                    chunk_metadata, provenance = await self.llm_inferencer.infer_metadata(
-                        chunk, features, context
-                    )
-                    llm_call_count += 1
-                else:
-                    # Deterministic-only processing
-                    chunk_metadata = self.llm_inferencer._create_deterministic_metadata(chunk, features)
-                    provenance = Provenance(
-                        deterministic_flags=self.llm_inferencer._get_deterministic_flags(features),
-                        extraction_method="deterministic_only (routing)",
-                        processing_time=time.time() - chunk_start
-                    )
-                
-                # Stage 5: Validation & Normalization
-                chunk_metadata, provenance = self.validator.validate(
-                    chunk_metadata, features, provenance
-                )
-                
-                chunk_results.append((chunk_metadata, provenance))
-                
-                if (i + 1) % 50 == 0:
-                    self.logger.info(f"Processed {i+1}/{len(chunks)} chunks ({llm_call_count} LLM calls)")
-            
-            self.logger.info(f"[Stage 4] Completed chunk processing: {llm_call_count} LLM calls, "
+            self.logger.info(f"[Stage 4] Completed chunk processing: {llm_call_count} chunk LLM calls, "
                            f"{len(chunks) - llm_call_count} deterministic-only")
             
-            # Stage 4+: Document-level LLM synthesis
+            # Stage 4+: Document-level LLM synthesis. On the single-call path this is the
+            # only LLM call the pipeline makes.
             doc_synthesis = None
-            if self.use_llm and llm_call_count > 0:
-                # Get LLM-processed chunks for synthesis
-                llm_processed = [(chunks[i], chunk_results[i][0]) 
-                                for i in llm_chunk_indices]
+            if self.use_llm:
+                chunk_samples = None
+                if llm_chunk_indices:
+                    chunk_samples = [(chunks[i], chunk_results[i][0])
+                                     for i in sorted(llm_chunk_indices)]
                 
                 doc_synthesis = await self.llm_inferencer.infer_document_metadata(
-                    layout_doc, llm_processed, features_list
+                    layout_doc, chunks, features_list, chunk_samples=chunk_samples
                 )
                 llm_call_count += 1  # Count document synthesis call
             
             # Stage 7: Document-Level Aggregation
             document_metadata = self.aggregator.aggregate(
-                chunk_results, layout_doc, doc_synthesis=doc_synthesis
+                chunk_results, layout_doc, features_list, chunks, doc_synthesis=doc_synthesis
             )
             
             # Add routing statistics to metadata
             document_metadata["routing_stats"] = {
                 "total_chunks": len(chunks),
+                "strategy": strategy,
                 "llm_processed_chunks": len(llm_chunk_indices),
                 "deterministic_only_chunks": len(chunks) - len(llm_chunk_indices),
                 "total_llm_calls": llm_call_count,
-                "complexity_distribution": routing_decision["complexity_distribution"]
+                "complexity_distribution": (
+                    routing_decision["complexity_distribution"] if routing_decision else {}
+                )
             }
             
             # Stage 8: Optimize for retrieval
@@ -1976,9 +2231,8 @@ class MetadataExtractor:
             self.logger.info(f"Overall confidence: {optimized_metadata.get('confidence_overall', 0):.3f}")
             if "routing_stats" in document_metadata:
                 stats = document_metadata["routing_stats"]
-                reduction = (1 - stats["total_llm_calls"] / stats["total_chunks"]) * 100
-                self.logger.info(f"LLM Optimization: {stats['total_llm_calls']}/{stats['total_chunks']} chunks "
-                               f"({reduction:.1f}% reduction)")
+                self.logger.info(f"LLM usage ({stats['strategy']}): {stats['total_llm_calls']} call(s) "
+                               f"for {stats['total_chunks']} chunks")
             self.logger.info("=" * 80)
             
             return final_output
@@ -1988,6 +2242,89 @@ class MetadataExtractor:
             if self.metrics:
                 self.metrics.record_error(type(e).__name__, "metadata_extraction")
             raise
+    
+    def _choose_strategy(
+        self,
+        chunks: List[DocumentChunk],
+        features_list: List[DeterministicFeatures]
+    ) -> Tuple[str, Optional[Dict[str, Any]], set]:
+        """
+        Decide how many LLM calls this document warrants.
+
+        Returns the strategy name, the routing decision when one was computed, and the set
+        of chunk indices to infer individually. The single-call strategy returns an empty
+        set: document synthesis alone produces the output for documents that fit.
+        """
+        if not self.use_llm:
+            return "deterministic_only", None, set()
+        
+        total_words = sum(chunk.word_count for chunk in chunks)
+        if total_words <= SINGLE_CALL_WORD_LIMIT:
+            self.logger.info(
+                f"[Stage 3.5] Single-call path: {total_words} words "
+                f"<= {SINGLE_CALL_WORD_LIMIT} limit, skipping per-chunk LLM calls"
+            )
+            return "single_call", None, set()
+        
+        routing_decision = self.complexity_classifier.select_chunks_for_llm(
+            chunks, features_list, max_llm_chunks=MAX_LLM_CHUNKS
+        )
+        return "map_reduce", routing_decision, set(routing_decision["llm_chunk_indices"])
+    
+    async def _process_chunks(
+        self,
+        chunks: List[DocumentChunk],
+        features_list: List[DeterministicFeatures],
+        llm_chunk_indices: set,
+        layout_doc: LayoutDocument,
+        filename: str
+    ) -> List[Tuple[ChunkMetadata, Provenance]]:
+        """
+        Run stages 4-6 for every chunk, LLM-inferring only the selected ones.
+
+        The selected chunks are inferred concurrently under a semaphore. They were
+        previously awaited one at a time inside the chunk loop, which serialised every
+        call: with a 30s timeout and three retries a document could spend minutes waiting
+        on work that has no ordering dependency at all.
+        """
+        results: List[Optional[Tuple[ChunkMetadata, Provenance]]] = [None] * len(chunks)
+        semaphore = asyncio.Semaphore(LLM_CHUNK_CONCURRENCY)
+        doc_title = layout_doc.metadata.get("title") or filename
+        
+        async def infer(index: int) -> None:
+            context = {
+                "chunk_index": index,
+                "total_chunks": len(chunks),
+                "document_title": doc_title
+            }
+            async with semaphore:
+                results[index] = await self.llm_inferencer.infer_metadata(
+                    chunks[index], features_list[index], context
+                )
+        
+        if llm_chunk_indices:
+            await asyncio.gather(*(infer(i) for i in sorted(llm_chunk_indices)))
+        
+        # Everything not sent to the LLM gets deterministic-only metadata.
+        for i, (chunk, features) in enumerate(zip(chunks, features_list)):
+            if results[i] is None:
+                chunk_start = time.time()
+                results[i] = (
+                    self.llm_inferencer._create_deterministic_metadata(chunk, features),
+                    Provenance(
+                        deterministic_flags=self.llm_inferencer._get_deterministic_flags(features),
+                        extraction_method="deterministic_only (routing)",
+                        processing_time=time.time() - chunk_start
+                    )
+                )
+        
+        # Stage 5: Validation & Normalization
+        validated = []
+        for i, features in enumerate(features_list):
+            chunk_metadata, provenance = results[i]
+            validated.append(self.validator.validate(chunk_metadata, features, provenance))
+        
+        return validated
     
     def _optimize_metadata_for_retrieval(self, document_metadata: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2001,16 +2338,24 @@ class MetadataExtractor:
         """
         optimized = {}
         
-        # Keep essential fields for retrieval
+        # Keep essential fields for retrieval.
+        #
+        # identifiers (DOI/arXiv/embedded title) and key_themes are included because they
+        # were being computed and then discarded here; a DOI in particular is the single
+        # most precise retrieval key an academic PDF carries.
         essential_fields = [
-            "main_topics", "sub_topics", "document_type", "domain", 
-            "summary", "language", "page_count", "word_count", 
-            "date_range", "key_entities", "confidence_overall"
+            "main_topics", "sub_topics", "key_themes", "document_type", "domain",
+            "technical_level", "target_audience", "summary", "language",
+            "page_count", "word_count", "date_range", "key_entities",
+            "identifiers", "confidence_overall"
         ]
         
         for field in essential_fields:
-            if field in document_metadata:
-                optimized[field] = document_metadata[field]
+            value = document_metadata.get(field)
+            # Drop empty containers so consumers do not have to distinguish "absent" from
+            # "present but empty", but keep falsy scalars like a 0 word count.
+            if value or isinstance(value, (int, float)):
+                optimized[field] = value
         
         # Filter sub_topics - deduplicate and limit to 8
         if "sub_topics" in optimized and isinstance(optimized["sub_topics"], list):
@@ -2023,41 +2368,68 @@ class MetadataExtractor:
         
         # Filter key_entities - remove noise and keep top 12
         if "key_entities" in optimized:
-            optimized["key_entities"] = self._filter_entities_for_retrieval(optimized["key_entities"])
+            chunk_count = document_metadata.get("routing_stats", {}).get("total_chunks", 0)
+            optimized["key_entities"] = self._filter_entities_for_retrieval(
+                optimized["key_entities"], chunk_count
+            )
         
         return optimized
     
-    def _filter_entities_for_retrieval(self, entities: List[Dict[str, Any]], min_mentions: int = 3) -> List[Dict[str, Any]]:
+    # Entity types worth surfacing for retrieval, weighted by how well they identify a
+    # document. Naming the subject (a person, organisation, product, law or place) is a
+    # much stronger retrieval signal than a date or a percentage, which tend to be
+    # incidental to the text.
+    ENTITY_TYPE_WEIGHTS = {
+        "PRODUCT": 2.0,
+        "ORG": 1.8,
+        "LAW": 1.8,
+        "PERSON": 1.5,
+        "GPE": 1.2,
+        "DATE": 0.6,
+        "MONEY": 0.6,
+        "PERCENT": 0.4,
+    }
+    
+    def _filter_entities_for_retrieval(
+        self,
+        entities: List[Dict[str, Any]],
+        chunk_count: int = 0
+    ) -> List[Dict[str, Any]]:
         """
         Filter entities to keep only high-value ones for retrieval.
+
+        Selection is domain-agnostic and relative to document length. The previous version
+        scored entities against a hardcoded list of Cisco networking terms
+        (BGP/OSPF/MPLS/"Router X"), so on any other kind of document nothing qualified as
+        high-value and every entity had to clear a flat 3-mention bar. A short paper rarely
+        mentions anything three times, which is why academic uploads came back with an
+        almost empty key_entities. The bar now scales with the number of chunks and the
+        ranking uses entity type instead of subject-matter keywords.
         
         Args:
             entities: List of entity dictionaries
-            min_mentions: Minimum number of mentions to keep (default: 3)
+            chunk_count: Number of chunks in the document, used to scale the threshold
             
         Returns:
             Filtered list of entities
         """
         filtered = []
         
-        # Noise patterns to exclude
+        # Noise patterns to exclude - all structural or lexical, not domain-specific
         noise_patterns = [
-            r'^[a-z]\s*-\s*[A-Z]+$',  # "e - EGP", "i - ISIS"
-            r'^(Description|Command|Table|Figure|Page|Note|Example|Step)\s',  # Table/doc headers
+            r'^[a-z]\s*-\s*[A-Z]+$',  # "e - EGP", "i - ISIS" legend rows
+            r'^(Description|Command|Table|Figure|Page|Note|Example|Step|Section|Appendix)\b',  # Table/doc headers
             r'^\w{1,2}$',  # Single/double letter abbreviations
             r'[\n\r\t]',  # Contains formatting characters
             r'^(the|and|for|with|from|that|this|these|those)\s+',  # Common words
             r'(\\n|\\r|\\t)',  # Escaped formatting characters
-            r'^(System|Management|Command Reference)$',  # Generic doc terms
             r'^\d+$',  # Pure numbers
+            r'^[\W_]+$',  # Punctuation-only OCR artifacts
         ]
         
-        # High-value patterns
-        high_value_patterns = [
-            r'^(BGP|OSPF|ISIS|MPLS|VPN|IPsec|VLAN|QoS|ACL)$',  # Network protocols
-            r'(Router|Switch|Firewall)\s+\w+',  # Network devices
-            r'\d{4}(\s+Series)?',  # Product series
-        ]
+        # A document mentioning something twice is meaningful; a 300-chunk manual needs a
+        # higher bar or the list fills with incidental names.
+        threshold = max(2, round(chunk_count * 0.05))
         
         for entity in entities:
             text = entity.get("text", "").strip()
@@ -2069,36 +2441,20 @@ class MetadataExtractor:
                 continue
             
             # Skip if matches noise patterns
-            is_noise = any(re.search(pattern, text, re.IGNORECASE) for pattern in noise_patterns)
-            if is_noise:
+            if any(re.search(pattern, text, re.IGNORECASE) for pattern in noise_patterns):
                 continue
             
-            # Check if it's high-value entity
-            is_high_value = any(re.search(pattern, text, re.IGNORECASE) for pattern in high_value_patterns)
+            type_weight = self.ENTITY_TYPE_WEIGHTS.get(entity_type, 1.0)
             
-            # Dynamic threshold based on entity quality
-            if is_high_value:
-                threshold = 2
-            elif entity_type in ["PRODUCT", "ORG", "GPE", "LAW"]:
-                threshold = 3
-            else:
-                threshold = min_mentions
-            
-            # Skip if too few mentions
-            if mentions < threshold:
+            # Well-identified types clear a lower bar, weak ones a higher one.
+            if mentions < max(2, round(threshold / type_weight)):
                 continue
             
-            # Calculate quality score
-            quality_score = mentions
-            if is_high_value:
-                quality_score *= 2
-            
-            # Keep high-quality entity
             filtered.append({
                 "text": text,
                 "type": entity_type,
                 "mentions": mentions,
-                "quality_score": quality_score
+                "quality_score": mentions * type_weight
             })
         
         # Sort by quality score

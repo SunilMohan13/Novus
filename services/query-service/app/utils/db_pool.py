@@ -16,7 +16,8 @@ from urllib.parse import urlparse
 
 import weaviate
 from arango import ArangoClient
-from opensearchpy import OpenSearch, AsyncOpenSearch
+
+from .shared_imports import get_weaviate_auth
 
 logger = logging.getLogger(__name__)
 
@@ -36,33 +37,35 @@ class DatabaseConnectionPool:
     """
     Centralized database connection pool manager.
     
-    Manages connections to Weaviate, ArangoDB, and OpenSearch
-    with health monitoring and automatic reconnection.
+    Manages connections to Weaviate and ArangoDB with health monitoring
+    and automatic reconnection.
     """
     
     def __init__(self):
         self._weaviate_client: Optional[weaviate.WeaviateClient] = None
         self._arango_client: Optional[ArangoClient] = None
         self._arango_db = None
-        self._opensearch_client: Optional[OpenSearch] = None
-        self._async_opensearch_client: Optional[AsyncOpenSearch] = None
         
         self._stats = {
             'weaviate': ConnectionStats(),
             'arango': ConnectionStats(),
-            'opensearch': ConnectionStats()
         }
         
         self._lock = threading.RLock()
         self._health_check_interval = 300  # 5 minutes
         self._last_health_check = {}
         
-    async def initialize_weaviate(self, weaviate_url: str) -> weaviate.WeaviateClient:
+    async def initialize_weaviate(
+        self,
+        weaviate_url: str,
+        weaviate_api_key: Optional[str] = None,
+    ) -> weaviate.WeaviateClient:
         """
         Initialize Weaviate connection with retry logic.
         
         Args:
             weaviate_url: Weaviate server URL
+            weaviate_api_key: API key for Weaviate; falls back to WEAVIATE_API_KEY
             
         Returns:
             weaviate.WeaviateClient: Connected client
@@ -85,6 +88,7 @@ class DatabaseConnectionPool:
                     grpc_host=host,
                     grpc_port=50051,
                     grpc_secure=False,
+                    auth_credentials=get_weaviate_auth(weaviate_api_key),
                     timeout_config=weaviate.config.Timeout(
                         init=30,
                         query=60,
@@ -181,58 +185,6 @@ class DatabaseConnectionPool:
         except Exception:
             return False
     
-    def initialize_opensearch(self, opensearch_url: str) -> OpenSearch:
-        """
-        Initialize OpenSearch connection with optimization.
-        
-        Args:
-            opensearch_url: OpenSearch server URL
-            
-        Returns:
-            OpenSearch: Connected client
-        """
-        with self._lock:
-            if self._opensearch_client and self._is_opensearch_healthy():
-                return self._opensearch_client
-            
-            try:
-                start_time = time.time()
-                
-                self._opensearch_client = OpenSearch(
-                    opensearch_url,
-                    timeout=30,
-                    max_retries=3,
-                    retry_on_timeout=True,
-                    http_compress=True
-                )
-                
-                # Test connection
-                self._opensearch_client.info()
-                
-                response_time = time.time() - start_time
-                self._stats['opensearch'].avg_response_time = response_time
-                self._stats['opensearch'].total_connections += 1
-                self._stats['opensearch'].active_connections = 1
-                
-                logger.info(f"OpenSearch connection established in {response_time:.3f}s")
-                return self._opensearch_client
-                
-            except Exception as e:
-                self._stats['opensearch'].failed_connections += 1
-                logger.error(f"Failed to connect to OpenSearch: {e}")
-                self._opensearch_client = None
-                raise
-    
-    def _is_opensearch_healthy(self) -> bool:
-        """Check if OpenSearch connection is healthy."""
-        try:
-            if not self._opensearch_client or not self._should_skip_health_check('opensearch'):
-                return False
-            self._opensearch_client.info()
-            return True
-        except Exception:
-            return False
-    
     def _should_skip_health_check(self, service: str) -> bool:
         """Check if we should skip health check based on interval."""
         now = time.time()
@@ -265,12 +217,6 @@ class DatabaseConnectionPool:
             raise Exception("ArangoDB not available or unhealthy")
         return self._arango_db
     
-    def get_opensearch_client(self) -> OpenSearch:
-        """Get OpenSearch client with health checking."""
-        if not self._opensearch_client or not self._is_opensearch_healthy():
-            raise Exception("OpenSearch client not available or unhealthy")
-        return self._opensearch_client
-    
     def get_connection_stats(self) -> Dict[str, ConnectionStats]:
         """Get connection pool statistics."""
         return self._stats.copy()
@@ -298,16 +244,6 @@ class DatabaseConnectionPool:
         except Exception:
             results['arango'] = False
         
-        # Check OpenSearch
-        try:
-            if self._opensearch_client:
-                self._opensearch_client.info()
-                results['opensearch'] = True
-            else:
-                results['opensearch'] = False
-        except Exception:
-            results['opensearch'] = False
-        
         return results
     
     def close_all(self):
@@ -329,14 +265,6 @@ class DatabaseConnectionPool:
                 finally:
                     self._arango_client = None
                     self._arango_db = None
-            
-            if self._opensearch_client:
-                try:
-                    self._opensearch_client.close()
-                except Exception as e:
-                    logger.warning(f"Error closing OpenSearch client: {e}")
-                finally:
-                    self._opensearch_client = None
 
 
 # Global connection pool instance
@@ -364,14 +292,16 @@ async def initialize_database_connections(settings) -> DatabaseConnectionPool:
     pool = get_connection_pool()
     
     # Initialize connections
-    await pool.initialize_weaviate(settings.weaviate_url)
+    await pool.initialize_weaviate(
+        settings.weaviate_url,
+        getattr(settings, "weaviate_api_key", None),
+    )
     pool.initialize_arango(
         settings.arango_url,
         settings.arango_database,
         settings.arango_username,
         settings.arango_password
     )
-    pool.initialize_opensearch(settings.opensearch_url)
     
     logger.info("All database connections initialized successfully")
     return pool

@@ -6,6 +6,11 @@ from arango.exceptions import ArangoError
 
 from ..config import Settings
 
+try:
+    from .unified_schema import UnifiedGraphSchema
+except ImportError:
+    from novus_shared.unified_graph_schema import UnifiedGraphSchema  # type: ignore
+
 logger = logging.getLogger(__name__)
 
 class ArangoService:
@@ -16,6 +21,7 @@ class ArangoService:
         self.nodes = None
         self.edges = None
         self.graph = None
+        self.unified: Optional[UnifiedGraphSchema] = None
         
         # Enhanced metadata for comprehensive tracking
         self.metadata_collections = {
@@ -32,6 +38,10 @@ class ArangoService:
             if not sys_db.has_database(self.settings.arango_database):
                 sys_db.create_database(self.settings.arango_database)
             self.db = self.client.db(self.settings.arango_database, username=self.settings.arango_username, password=self.settings.arango_password)
+            self.unified = UnifiedGraphSchema(self.db, self.settings)
+            if self.settings.use_unified_graph_schema:
+                self.unified.ensure_unified_schema()
+                logger.info("Unified graph schema enabled (entities, relations, document_metadata)")
             # Dynamic collection creation will be handled per-document below
             logger.info("ArangoDB initialized (dynamic collections supported)")
             # Ensure base graph for legacy default collections if they exist
@@ -530,7 +540,13 @@ class ArangoService:
     def ensure_dynamic_collections(self, topic: str, device: str, version: str):
         """
         Ensure dynamic collections for nodes and edges exist based on metadata.
+
+        Skipped when USE_UNIFIED_GRAPH_SCHEMA=true; unified schema uses fixed collections.
         """
+        if self.settings.use_unified_graph_schema:
+            if self.unified:
+                self.unified.ensure_unified_schema()
+            return "entities", "relations"
         nodes_collection = f"nodes_{topic}_{device}_{version}".replace(" ", "_")
         edges_collection = f"edges_{topic}_{device}_{version}".replace(" ", "_")
         if not self.db.has_collection(nodes_collection):
@@ -633,6 +649,25 @@ class ArangoService:
         """
         Upsert a chunk node with raw text, summary, metadata for Graph RAG.
         """
+        if self.settings.use_unified_graph_schema and self.unified:
+            chunk_id = str(chunk.get("chunk_id"))
+            tenant_id = chunk.get("tenant_id") or (chunk.get("provenance") or {}).get("tenant_id", "default")
+            event_id = chunk.get("event_id") or (chunk.get("provenance") or {}).get("event_id")
+            return self.unified.upsert_entity(
+                tenant_id=tenant_id,
+                name=f"chunk_{chunk_id}",
+                entity_type="Chunk",
+                source_chunk_id=chunk_id,
+                document_id=event_id,
+                confidence=1.0,
+                properties={
+                    "text": chunk.get("text"),
+                    "summary": chunk.get("summary"),
+                    "topic": topic,
+                    "device": device,
+                    "version": version,
+                },
+            )
         nodes_collection, _ = self.ensure_dynamic_collections(topic, device, version)
         nodes = self.db.collection(nodes_collection)
         chunk_id = str(chunk.get("chunk_id"))

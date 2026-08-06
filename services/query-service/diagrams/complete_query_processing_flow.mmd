@@ -6,7 +6,7 @@ sequenceDiagram
     participant Agents as RAG Agents
     participant WV as Weaviate
     participant AR as ArangoDB
-    participant OS as OpenSearch
+    participant BM as Weaviate BM25
     participant LLM as LLM Provider
 
     Client->>QS: POST /query
@@ -26,8 +26,8 @@ sequenceDiagram
         Agents->>AR: Graph traversal
         AR-->>Agents: Graph relationships
         
-        Agents->>OS: Full-text search
-        OS-->>Agents: Text search results
+        Agents->>BM: Full-text search
+        BM-->>Agents: Text search results
         
         Agents->>Agents: Content type routing
         Agents->>Agents: Multimodal retrieval

@@ -1,0 +1,10 @@
+kafka-python==3.0.9
+python-arango==8.3.3
+pydantic==2.13.4
+prometheus-client==0.26.0
+
+# OpenTelemetry (managed by scripts/sync_otel_requirements.py)
+opentelemetry-api==1.44.0
+opentelemetry-sdk==1.44.0
+opentelemetry-exporter-otlp==1.44.0
+opentelemetry-instrumentation-httpx==0.65b0

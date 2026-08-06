@@ -1,0 +1,36 @@
+{
+  "$schema_version": "1",
+  "description": "Hand-labelled retrieval golden set for the Day-2 troubleshooting corpus. Scored by evals/retrieval_eval.py for Recall@k and MRR.",
+  "labelling_instructions": [
+    "Target 40-60 cases drawn from real Day-2 PDFs, not paraphrased documentation.",
+    "Write each query the way an engineer would actually type it: paste the symptom or the error string, do not write a well-formed question.",
+    "Populate relevant_chunk_ids with the chunk ids that genuinely answer the query. Get them from evals/dump_chunks.py output, or from a /query response with debug=true.",
+    "Label every chunk that answers the query, not just the best one; Recall@k is meaningless against a partial label set.",
+    "Set difficulty so regressions can be attributed: 'easy' for distinctive strings, 'hard' for cases where many near-identical tickets compete.",
+    "Cover the hard cases deliberately: scanned/OCR pages, table-only answers, answers that straddle a page boundary, and bare error codes.",
+    "Remove the template entry below once real cases exist. Entries with \"template\": true are skipped by the harness, so an unpopulated file reports 0 usable cases rather than a misleading perfect score."
+  ],
+  "coverage_targets": {
+    "scanned_or_ocr": 5,
+    "table_answer": 8,
+    "spans_page_boundary": 6,
+    "bare_error_code": 6,
+    "long_document_200_pages_plus": 4,
+    "multi_column_layout": 4
+  },
+  "cases": [
+    {
+      "template": true,
+      "id": "EXAMPLE-001",
+      "query": "interface flapping after firmware upgrade, %LINK-3-UPDOWN every few seconds",
+      "tenant_id": "day2",
+      "relevant_chunk_ids": [
+        "<chunk_id from evals/dump_chunks.py>"
+      ],
+      "filters": null,
+      "difficulty": "hard",
+      "category": "spans_page_boundary",
+      "notes": "Replace this entry with real labelled cases. Kept only to document the schema."
+    }
+  ]
+}

@@ -88,6 +88,13 @@ def create_app() -> FastAPI:
         lifespan=lifespan
     )
 
+    try:
+        from novus_shared import setup_otel, instrument_fastapi
+        setup_otel(get_settings().service_name)
+        instrument_fastapi(app)
+    except ImportError:
+        pass
+
     # Setup monitoring
     setup_monitoring(app)
 

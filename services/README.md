@@ -200,10 +200,10 @@ The platform consists of **10 specialized microservices** orchestrated through e
   6. SemanticReranker
   7. ContextAssembler
 - **ML Metadata Integration** (95%+ accuracy utilization)
-- Multi-database orchestration (Weaviate, ArangoDB, OpenSearch, Redis)
+- Multi-database orchestration (Weaviate, ArangoDB, Redis)
 - Advanced retrieval with confidence scoring
 
-**Technologies**: FastAPI, LangChain, Weaviate, ArangoDB, OpenSearch, Redis
+**Technologies**: FastAPI, LangChain, Weaviate, ArangoDB, Redis
 
 **Demo Points**:
 - Sophisticated query understanding and routing
@@ -319,10 +319,9 @@ The platform consists of **10 specialized microservices** orchestrated through e
 - **Document Processing**: Docling, PyMuPDF, OCR
 
 ### 🗄️ Databases & Storage
-- **Vector Database**: Weaviate (HNSW indexing)
+- **Vector Database**: Weaviate (HNSW indexing, native BM25 full-text search)
 - **Graph Database**: ArangoDB (multi-model)
 - **Document Store**: MongoDB (user data, metadata)
-- **Search Engine**: OpenSearch (full-text search)
 - **Cache**: Redis (high-performance caching)
 - **Object Storage**: MinIO/S3 (file storage)
 

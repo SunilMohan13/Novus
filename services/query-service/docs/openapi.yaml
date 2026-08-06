@@ -3,7 +3,7 @@ info:
   title: Query Service API
   version: 1.0.0
   description: |
-    Orchestrates retrieval across Weaviate (vector), OpenSearch (sparse) and ArangoDB (graph),
+    Orchestrates retrieval across Weaviate (vector and BM25 sparse) and ArangoDB (graph),
     fusing and reranking results before returning synthesized answers.
 servers:
   - url: http://localhost:8002

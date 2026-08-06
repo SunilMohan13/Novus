@@ -17,26 +17,34 @@ import time
 import signal
 import warnings
 from typing import Dict, Any, Optional, List
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 from kafka import KafkaConsumer, KafkaProducer
 from transformers.utils import logging as hf_logging
 
 # Import shared utilities
 try:
-    from novus_shared import ProcessingStage, ProcessingStatus, get_status_tracker
+    from novus_shared import ProcessingStage, ProcessingStatus, get_status_tracker, publish_to_dlq
 except ImportError:
     import os
     import sys
     sys.path.append(os.path.join(os.path.dirname(__file__), '../../shared'))
     from status_tracker import ProcessingStage, ProcessingStatus, get_status_tracker
+    from kafka_dlq import publish_to_dlq
+
+try:
+    from novus_shared import setup_otel, get_tracer
+except ImportError:
+    setup_otel = None  # type: ignore
+    get_tracer = None  # type: ignore
 
 from .config import get_optimized_settings as get_settings
-from .services.pdf_processor import PDFProcessor
+from .services.pdf_processor import ExtractionCoverageError, PDFProcessor
 from .services.object_store_client import ObjectStoreClient
 from .monitoring import (
     setup_enhanced_monitoring, processing_session, 
-    get_correlation_logger, record_queue_wait_time, update_queue_size
+    get_correlation_logger, record_queue_wait_time, update_queue_size,
+    mark_worker_ready, record_worker_heartbeat
 )
 
 # Suppress noisy warnings
@@ -87,6 +95,9 @@ class PDFProcessingWorker:
         try:
             logger.info("Initializing optimized PDF processing worker")
             
+            if setup_otel is not None:
+                setup_otel(self.settings.service_name)
+            
             # Setup enhanced monitoring
             setup_enhanced_monitoring(
                 service_name=self.settings.service_name,
@@ -116,6 +127,12 @@ class PDFProcessingWorker:
                 value_serializer=lambda v: json.dumps(v, default=str).encode('utf-8'),
                 **self.settings.kafka_producer_config
             )
+            
+            # Only now is the worker able to do anything: models are warm and both
+            # Kafka clients exist. The healthcheck keys off this, so the container
+            # is not called healthy while Docling is still loading.
+            record_worker_heartbeat()
+            mark_worker_ready(True)
             
             logger.info("Optimized PDF processing worker initialized successfully")
             
@@ -168,6 +185,24 @@ class PDFProcessingWorker:
         finally:
             await self.shutdown()
     
+    def _consume_span(self, topic: str):
+        """
+        Return a tracing span context for one consumed Kafka message.
+        
+        Falls back to a no-op context when OpenTelemetry is unavailable.
+        """
+        tracer = get_tracer(__name__) if get_tracer is not None else None
+        if tracer is None:
+            return nullcontext()
+        return tracer.start_as_current_span(
+            f"consume.{topic}",
+            attributes={
+                "messaging.system": "kafka",
+                "messaging.destination": topic,
+                "messaging.kafka.consumer.group": self.settings.kafka_consumer_group,
+            },
+        )
+    
     async def _process_message_batch(self, message_batch: Dict):
         """Process a batch of messages with enhanced monitoring"""
         total_messages = sum(len(messages) for messages in message_batch.values())
@@ -183,7 +218,8 @@ class PDFProcessingWorker:
                               f"offset: {message.offset}")
                     
                     # Process the message
-                    await self._process_upload_event_optimized(message.value, correlation_id)
+                    with self._consume_span(topic_partition.topic):
+                        await self._process_upload_event_optimized(message.value, correlation_id)
                     
                     # Commit offset after successful processing
                     self.consumer.commit()
@@ -192,13 +228,48 @@ class PDFProcessingWorker:
                     logger.info(f"[{correlation_id}] Successfully processed message in {processing_time:.2f}s, "
                               f"committed offset {message.offset}")
                     
+                except ExtractionCoverageError as e:
+                    # The document itself is the problem, so retrying will fail
+                    # identically. Route it to the DLQ for the Day-2 team and
+                    # commit the offset, otherwise the message redelivers forever
+                    # and blocks every later document on this partition.
+                    processing_time = time.time() - message_start_time
+                    logger.error(
+                        f"[{correlation_id}] Document rejected by the extraction coverage gate "
+                        f"(offset {message.offset}, {processing_time:.2f}s): {e}; "
+                        f"diagnostics={e.diagnostics}"
+                    )
+                    self._send_to_dlq(topic_partition.topic, message, e, correlation_id)
+                    self.consumer.commit()
+                    logger.warning(
+                        f"[{correlation_id}] Offset {message.offset} committed after DLQ routing; "
+                        f"this document needs attention and will not be retried automatically"
+                    )
+                
                 except Exception as e:
+                    # Unknown or transient failure (object store, Kafka, OOM).
+                    # Leave the offset uncommitted so it is retried.
                     processing_time = time.time() - message_start_time
                     logger.error(f"[{correlation_id}] Error processing message from {topic_partition.topic}, "
                                f"offset {message.offset} after {processing_time:.2f}s: {e}")
-                    
-                    # Don't commit on failure - message will be reprocessed
+                    self._send_to_dlq(topic_partition.topic, message, e, correlation_id)
                     logger.warning(f"[{correlation_id}] Message at offset {message.offset} will be retried")
+    
+    def _send_to_dlq(self, source_topic: str, message: Any, error: Exception, correlation_id: str):
+        """Publish a failed message to the DLQ, tolerating a DLQ failure."""
+        if not self.producer:
+            return
+        try:
+            publish_to_dlq(
+                self.producer,
+                source_topic=source_topic,
+                message=message,
+                error=error,
+                service_name=self.settings.service_name,
+            )
+            self.producer.flush()
+        except Exception as dlq_err:
+            logger.error(f"[{correlation_id}] Failed to publish to DLQ: {dlq_err}")
     
     async def _process_upload_event_optimized(self, event_data: Dict[str, Any], correlation_id: str):
         """Process upload event with optimized pipeline and comprehensive monitoring"""
@@ -254,24 +325,29 @@ class PDFProcessingWorker:
                 )
                 processing_duration = session.end_stage("pdf_processing")
                 
-                # Update processing mode based on actual processing
-                if len(chunks) > 50:  # Assume parallel processing was used for large outputs
-                    session.set_processing_mode("parallel", self.settings.docling_process_workers)
-                else:
-                    session.set_processing_mode("sequential", 1)
+                session.set_processing_mode(
+                    "single_pass", self.settings.docling_document_concurrency
+                )
                 
-                # Stage 5: Mark chunking as completed
+                # Stage 5: Mark chunking as completed.
+                #
+                # Only reached when the coverage gate passed. Previously an empty
+                # chunk list still arrived here, so a document that extracted to
+                # nothing was reported as successfully chunked and nobody found out
+                # until a Day-2 engineer could not find an answer they knew existed.
                 if self.status_tracker:
                     avg_chunk_size = sum(len(c.get('text', '')) for c in chunks) // len(chunks) if chunks else 0
+                    coverage = self._coverage_summary(chunks)
                     await self.status_tracker.mark_stage_completed(
                         event_id,
                         ProcessingStage.CHUNKING_COMPLETED,
-                        f"Optimized text chunking completed - generated {len(chunks)} chunks",
+                        f"Text chunking completed - generated {len(chunks)} chunks",
                         {
                             "chunks_count": len(chunks),
                             "avg_chunk_size": avg_chunk_size,
                             "processing_duration": processing_duration,
-                            "correlation_id": correlation_id
+                            "correlation_id": correlation_id,
+                            **coverage,
                         }
                     )
                 
@@ -308,6 +384,27 @@ class PDFProcessingWorker:
                 corr_logger.info(f"Successfully completed optimized processing: {len(chunks)} chunks, "
                                f"{total_tokens} tokens, {processing_duration:.2f}s processing time")
                 
+            except ExtractionCoverageError as e:
+                corr_logger.error(f"Extraction coverage gate rejected the document: {e}")
+                session.record_error("ExtractionCoverageError", "extraction_coverage", str(e))
+                
+                # Report the diagnostics, not just the message: the point of failing
+                # loudly is that somebody can act on it, and "which pages had no
+                # text layer" is what makes the document actionable.
+                if self.status_tracker and event_id:
+                    await self.status_tracker.mark_stage_failed(
+                        event_id,
+                        ProcessingStage.CHUNKING_STARTED,
+                        str(e),
+                        f"Document is not searchable: {e}",
+                        {"reason": "extraction_coverage", **e.diagnostics},
+                    )
+                
+                await self._publish_error_event_optimized(
+                    event_id, str(e), correlation_id, diagnostics=e.diagnostics
+                )
+                raise
+            
             except Exception as e:
                 corr_logger.error(f"Optimized processing failed: {e}")
                 
@@ -326,6 +423,25 @@ class PDFProcessingWorker:
                 # Publish error event
                 await self._publish_error_event_optimized(event_id, str(e), correlation_id)
                 raise
+    
+    @staticmethod
+    def _coverage_summary(chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Structural coverage of the produced chunks, recorded on the status entry.
+
+        Surfacing this per document is what makes a metadata regression visible
+        without having to re-run the eval harness: a sudden drop in
+        page_number_coverage shows up in the status stream immediately.
+        """
+        if not chunks:
+            return {"page_number_coverage": 0.0, "section_title_coverage": 0.0}
+        with_page = sum(1 for c in chunks if c.get("page_number") is not None)
+        with_section = sum(1 for c in chunks if (c.get("section_title") or "").strip())
+        return {
+            "page_number_coverage": round(with_page / len(chunks), 4),
+            "section_title_coverage": round(with_section / len(chunks), 4),
+            "table_chunks": sum(1 for c in chunks if c.get("chunk_type") == "table"),
+        }
     
     async def _publish_results_optimized(self, chunks: List[Dict[str, Any]], 
                                        original_event: Dict[str, Any], 
@@ -416,7 +532,13 @@ class PDFProcessingWorker:
             logger.error(f"[{correlation_id}] Failed to publish results: {e}")
             raise
     
-    async def _publish_error_event_optimized(self, event_id: str, error_message: str, correlation_id: str):
+    async def _publish_error_event_optimized(
+        self,
+        event_id: str,
+        error_message: str,
+        correlation_id: str,
+        diagnostics: Optional[Dict[str, Any]] = None,
+    ):
         """Publish error event with correlation tracking"""
         try:
             error_event = {
@@ -426,6 +548,8 @@ class PDFProcessingWorker:
                 "correlation_id": correlation_id,
                 "timestamp": time.time()
             }
+            if diagnostics:
+                error_event["diagnostics"] = diagnostics
             
             future = self.producer.send(self.settings.kafka_status_topic, error_event)
             await asyncio.get_event_loop().run_in_executor(None, future.get, 10)
@@ -437,23 +561,21 @@ class PDFProcessingWorker:
             logger.error(f"[{correlation_id}] Failed to publish error event: {e}")
     
     async def _heartbeat_loop(self):
-        """Maintain Kafka consumer heartbeat during long processing"""
+        """
+        Publish a liveness heartbeat while the worker is running.
+        
+        This deliberately does not poll the consumer. kafka-python already runs a
+        background heartbeat thread for group membership, so the extra poll bought
+        nothing — and `poll()` returns fetched records, which this loop then threw
+        away. An upload event consumed here was never processed and never retried;
+        the document simply never appeared in the knowledge base.
+        
+        Group membership during long documents is handled by
+        KAFKA_MAX_POLL_INTERVAL_MS instead, which is what that setting is for.
+        """
         try:
             while self.running and not self.shutdown_event.is_set():
-                try:
-                    if self.consumer:
-                        # Non-blocking poll to maintain heartbeat
-                        self.consumer.poll(timeout_ms=0)
-                        # Also explicitly send heartbeat if available
-                        if hasattr(self.consumer, '_coordinator') and self.consumer._coordinator:
-                            try:
-                                self.consumer._coordinator.heartbeat()
-                            except Exception:
-                                pass  # Heartbeat may fail if not in group, that's OK
-                except Exception as e:
-                    logger.warning(f"Heartbeat poll failed: {e}")
-                
-                # More frequent heartbeats during long processing (every 10 seconds)
+                record_worker_heartbeat()
                 await asyncio.sleep(10.0)
                 
         except asyncio.CancelledError:
@@ -466,6 +588,14 @@ class PDFProcessingWorker:
         """Graceful shutdown with cleanup"""
         logger.info("Shutting down optimized PDF processing worker")
         self.running = False
+        mark_worker_ready(False)
+        
+        # Release the warm Docling worker pool before closing Kafka, so its
+        # processes cannot outlive the parent and hold the models in memory.
+        try:
+            await self.pdf_processor.shutdown()
+        except Exception as e:
+            logger.warning(f"Error shutting down PDF processor: {e}")
         
         # Close Kafka connections
         if self.consumer:

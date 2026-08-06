@@ -172,7 +172,7 @@ class RAGStatusMonitor:
         Record database operation metrics.
         
         Args:
-            database: Database name (weaviate, arango, opensearch)
+            database: Database name (weaviate, arango)
             operation: Operation type (query, insert, update)
             response_time: Operation response time in seconds
             success: Whether operation was successful

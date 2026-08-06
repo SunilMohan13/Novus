@@ -20,12 +20,12 @@ try:
 except ImportError:
     PROMETHEUS_AVAILABLE = False
     # Create dummy classes for when prometheus is not available
-    class Counter:
+    class Counter:  # type: ignore[no-redef]
         def __init__(self, *args, **kwargs): pass
         def inc(self, *args, **kwargs): pass
         def labels(self, *args, **kwargs): return self
     
-    class Histogram:
+    class Histogram:  # type: ignore[no-redef]
         def __init__(self, *args, **kwargs): pass
         def observe(self, *args, **kwargs): pass
         def time(self): return self
@@ -33,14 +33,14 @@ except ImportError:
         def __enter__(self): return self
         def __exit__(self, *args): pass
     
-    class Gauge:
+    class Gauge:  # type: ignore[no-redef]
         def __init__(self, *args, **kwargs): pass
         def set(self, *args, **kwargs): pass
         def inc(self, *args, **kwargs): pass
         def dec(self, *args, **kwargs): pass
         def labels(self, *args, **kwargs): return self
     
-    class Info:
+    class Info:  # type: ignore[no-redef]
         def __init__(self, *args, **kwargs): pass
         def info(self, *args, **kwargs): pass
 

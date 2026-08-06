@@ -42,9 +42,8 @@ The Query Service is the intelligence hub of the Novus RAG platform, orchestrati
   - Confidence-based ranking
 
 - ✅ **Multi-Database Orchestration**
-  - Weaviate (vector search)
+  - Weaviate (vector search + BM25 full-text search)
   - ArangoDB (knowledge graphs + metadata)
-  - OpenSearch (full-text search)
   - Redis (caching)
 
 - ✅ **Advanced Retrieval**
@@ -76,9 +75,8 @@ Traditional RAG systems rely on simple vector similarity, missing crucial contex
 
 ```bash
 # Required services (via docker-compose)
-- Weaviate (vector database)
+- Weaviate (vector database + BM25 full-text search)
 - ArangoDB (graph database)
-- OpenSearch (full-text search)
 - Redis (caching)
 - Python 3.11+
 ```
@@ -412,7 +410,6 @@ Health check with database connectivity.
   "databases": {
     "weaviate": "connected",
     "arangodb": "connected",
-    "opensearch": "connected",
     "redis": "connected"
   },
   "agents": {
@@ -459,12 +456,6 @@ ARANGO_PORT=8529
 ARANGO_DATABASE=novus
 ARANGO_USERNAME=root
 ARANGO_PASSWORD=novus
-
-# OpenSearch Configuration
-OPENSEARCH_HOST=opensearch
-OPENSEARCH_PORT=9200
-OPENSEARCH_USER=admin
-OPENSEARCH_PASSWORD=admin
 
 # Redis Configuration
 REDIS_URL=redis://redis:6379/0
@@ -551,14 +542,12 @@ query-service:
   environment:
     - WEAVIATE_HOST=weaviate
     - ARANGO_HOST=arangodb
-    - OPENSEARCH_HOST=opensearch
     - REDIS_URL=redis://redis:6379
     - AZURE_OPENAI_ENDPOINT=${AZURE_OPENAI_ENDPOINT}
     - METADATA_ENRICHMENT_ENABLED=true
   depends_on:
     - weaviate
     - arangodb
-    - opensearch
     - redis
   healthcheck:
     test: ["CMD", "curl", "-f", "http://localhost:8001/health"]

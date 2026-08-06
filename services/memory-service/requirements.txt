@@ -1,13 +1,25 @@
-kafka-python-ng==2.2.2
-six==1.16.0
-redis==5.2.1
-pymongo==4.14.1
+kafka-python==3.0.9
+# Aligned with the 1.17.0 pinned in upload-service; the two were skewed for no
+# stated reason and both are pulled alongside kafka-python.
+six==1.17.0
+redis==8.1.0
+pymongo==4.17.0
 motor==3.7.1
-pydantic==2.11.10
-pydantic-settings==2.11.0
-python-dotenv==1.1.1
-numpy==2.2.6
-scikit-learn==1.7.2
-prometheus-client==0.22.1
-tiktoken
+pydantic==2.13.4
+pydantic-settings==2.14.2
+python-dotenv==1.2.2
+# numpy, scikit-learn and tiktoken removed. An AST scan of every .py file under
+# services/memory-service finds no import of any of them, and unlike the AI
+# services nothing else here pulls them in transitively -- so this is a real
+# saving, not a cosmetic pin removal: scikit-learn drags scipy (118MB) plus
+# sklearn (57MB) and numpy (38MB) behind it.
+#
+# tiktoken was additionally the only unpinned line in the file.
+prometheus-client==0.26.0
 
+# OpenTelemetry (managed by scripts/sync_otel_requirements.py)
+opentelemetry-api==1.44.0
+opentelemetry-sdk==1.44.0
+opentelemetry-exporter-otlp==1.44.0
+opentelemetry-instrumentation-fastapi==0.65b0
+opentelemetry-instrumentation-httpx==0.65b0

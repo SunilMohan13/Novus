@@ -13,6 +13,75 @@ from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 
 
+# Third-party loggers that emit per-request or per-token detail. They are pinned to
+# WARNING regardless of the service's own level, because a service running at DEBUG to
+# debug its own logic does not want another library's transport internals: `httpcore`
+# alone emits roughly ten DEBUG records per HTTP request, which is what buried the
+# query-service logs (~2600 of 3900 lines) and made real errors unfindable.
+#
+# `httpx` was already silenced here, but `httpcore` is a *separate* logger underneath it
+# and was left at the root level, so silencing httpx alone accomplished nothing.
+NOISY_THIRD_PARTY_LOGGERS = (
+    "kafka",
+    "urllib3",
+    "requests",
+    "httpx",
+    "httpcore",
+    "hpack",
+    "h2",
+    "openai",
+    "anthropic",
+    "httpx_sse",
+    "asyncio",
+    "filelock",
+    "fsspec",
+    "huggingface_hub",
+    "sentence_transformers",
+    "transformers",
+    "torch",
+    "weaviate",
+    "redis",
+    "pymongo",
+    "botocore",
+    "boto3",
+    "s3transfer",
+    "matplotlib",
+    "PIL",
+)
+
+
+def quiet_noisy_loggers(level: int = logging.WARNING) -> None:
+    """
+    Pin known-chatty third-party loggers at or above `level`.
+
+    Called from setup_logging, but exposed separately so a service can re-apply it after
+    importing a library that reconfigures logging on import.
+    """
+    for name in NOISY_THIRD_PARTY_LOGGERS:
+        logging.getLogger(name).setLevel(level)
+    # These two are noisy even at WARNING and their warnings are not actionable.
+    logging.getLogger("weaviate.warnings").setLevel(logging.ERROR)
+    logging.getLogger("transformers").setLevel(logging.ERROR)
+
+
+class HealthCheckFilter(logging.Filter):
+    """
+    Drop access-log records for infrastructure polling endpoints.
+
+    Docker health checks and the Prometheus scraper hit /health and /metrics every few
+    seconds forever. Those lines crowd out real request logs -- in api-gateway they were
+    essentially the entire log -- and carry no information a failing health check would
+    not already surface.
+    """
+
+    SILENCED_PATHS = ("/health", "/metrics", "/ready", "/live")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        return not any(f" {path} " in message or f"{path} HTTP" in message
+                       for path in self.SILENCED_PATHS)
+
+
 class ContextualFormatter(logging.Formatter):
     """Custom formatter that adds contextual information to log records."""
     
@@ -98,10 +167,17 @@ def setup_logging(
     # Clear existing handlers
     logger.handlers.clear()
     
+    # This logger owns its output. Without this, records are emitted once by the handler
+    # added below and a second time by any handler on the root logger, so every single
+    # application log line appeared twice in the container output -- once structured and
+    # once in basicConfig's "LEVEL:name:message" form.
+    logger.propagate = False
+    
     # Create console handler
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(numeric_level)
     
+    console_formatter: logging.Formatter
     if log_format == "structured":
         console_formatter = ContextualFormatter(service_name, service_version)
     else:
@@ -127,12 +203,17 @@ def setup_logging(
         logger.addHandler(file_handler)
     
     # Set up third-party library logging levels
-    logging.getLogger("kafka").setLevel(logging.WARNING)
-    logging.getLogger("urllib3").setLevel(logging.WARNING)
-    logging.getLogger("requests").setLevel(logging.WARNING)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("transformers").setLevel(logging.ERROR)
-    logging.getLogger("torch").setLevel(logging.WARNING)
+    quiet_noisy_loggers()
+    
+    # Route the web server's logs through this handler instead of its own, so there is one
+    # format and one copy. Setting propagate=False is what prevents the duplicate: these
+    # loggers previously kept their own handler *and* gained this one.
+    for uvicorn_logger_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        uvicorn_logger = logging.getLogger(uvicorn_logger_name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.addHandler(console_handler)
+        uvicorn_logger.propagate = False
+    logging.getLogger("uvicorn.access").addFilter(HealthCheckFilter())
     
     return logger
 
@@ -153,7 +234,9 @@ def get_logger(name: str, service_name: Optional[str] = None) -> logging.Logger:
     return logging.getLogger(name)
 
 
-def add_request_context(logger: logging.Logger, request_id: str, tenant_id: str = None) -> None:
+def add_request_context(
+    logger: logging.Logger, request_id: str, tenant_id: Optional[str] = None
+) -> None:
     """
     Add request context to logger for tracing.
     
@@ -164,9 +247,9 @@ def add_request_context(logger: logging.Logger, request_id: str, tenant_id: str 
     """
     # This would typically be implemented with contextvars in production
     # For now, we'll use a simple approach
-    logger.request_id = request_id
+    setattr(logger, "request_id", request_id)
     if tenant_id:
-        logger.tenant_id = tenant_id
+        setattr(logger, "tenant_id", tenant_id)
 
 
 class LoggingConfig:

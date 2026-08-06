@@ -55,18 +55,26 @@ API Gateway (Authentication, Rate Limiting, Routing)
 │                         │                           │
 │ Upload Service          │  Query Service            │
 │       ↓                 │       ↓                   │
-│ PDF Processing          │  7-Agent RAG Pipeline     │
+│ PDF Processing          │  LangGraph Pipeline       │
 │       ↓                 │       ↓                   │
-│ Embedding Service       │  Multi-DB Retrieval       │
+│ Embedding Service       │  Hybrid Retrieval         │
 │       ↓                 │       ↓                   │
-│ Weaviate Manager        │  LLM Synthesis            │
-│       ↓                 │                           │
+│ Weaviate Manager        │  Synthesis → Verify →     │
+│       ↓                 │  Critic (bounded loop)    │
 │ ArangoDB Updater        │                           │
+│       ↓                 │                           │
+│ Knowledge Compiler      │                           │
+│       ↓                 │                           │
+│ Knowledge Validator     │                           │
+│       ↓                 │                           │
+│ Knowledge Freshness     │                           │
 └─────────────────────────┴───────────────────────────┘
               ↓                        ↓
-      Storage Layer (Weaviate, ArangoDB, OpenSearch, MongoDB, Redis, MinIO)
+      AI Platform (LiteLLM gateway, Langfuse observability + prompt registry)
               ↓
-      Monitoring Layer (Prometheus, Grafana, Loki)
+      Storage Layer (Weaviate, ArangoDB, MongoDB, Redis, MinIO)
+              ↓
+      Monitoring Layer (Prometheus, Grafana, Loki, Jaeger)
 ```
 
 ### Key Components
@@ -76,13 +84,17 @@ API Gateway (Authentication, Rate Limiting, Routing)
 4. **Embedding Service**: Multi-model vector generation with caching
 5. **Weaviate Manager**: Vector database operations and indexing
 6. **ArangoDB Updater**: Knowledge graph construction
-7. **Query Service**: 7-agent RAG pipeline with metadata-aware routing
-8. **Collection Registry**: Dynamic collection and version management
-9. **Memory Service**: User interaction tracking and analytics
+7. **Knowledge Compiler**: Compiles extracted facts into the unified graph schema
+8. **Knowledge Validator**: Validates compiled knowledge before it becomes queryable
+9. **Community Detector**: Periodic graph community detection and community summaries
+10. **Knowledge Freshness**: Decays knowledge confidence over time and emits staleness events
+11. **Query Service**: LangGraph orchestration (plan → retrieve → synthesize → verify → critique)
+12. **Collection Registry**: Dynamic collection and version management
+13. **Memory Service**: User interaction tracking and analytics
 
 ### Data Flow
-- **Ingestion**: Client → API Gateway → Upload → Kafka → PDF Processing → Kafka → Embedding → Kafka → (Weaviate Manager + ArangoDB Updater)
-- **Query**: Client → API Gateway → Query Service → (Weaviate + ArangoDB + OpenSearch) → LLM Synthesis → Response
+- **Ingestion**: Client → API Gateway → Upload → Kafka → PDF Processing → Kafka → Embedding → Kafka → (Weaviate Manager + ArangoDB Updater) → Knowledge Compiler → Knowledge Validator → Knowledge Freshness
+- **Query**: Client → API Gateway → Query Service → (Weaviate dense + Weaviate BM25 + ArangoDB) → LiteLLM synthesis → verification/critic loop → Response
 
 ## 1.3 Technology Stack
 
@@ -93,26 +105,34 @@ API Gateway (Authentication, Rate Limiting, Routing)
 - **API Gateway**: Custom FastAPI with JWT middleware
 
 ### Storage Systems
-- **Vector Database**: Weaviate 1.21+ (HNSW indexing, 3072-dimensional vectors)
+- **Vector Database**: Weaviate 1.21+ (HNSW indexing, multi-tenancy enabled)
 - **Knowledge Graph**: ArangoDB 3.11+ (multi-model graph database)
-- **Full-Text Search**: OpenSearch 2.9+ (BM25 retrieval)
+- **Full-Text Search**: Weaviate native BM25 — see
+  [ADR-004](docs/adr/ADR-004-sparse-retriever-abstraction.md)
 - **Metadata Store**: MongoDB 6.0+ (user data, collections, conversations)
-- **Caching Layer**: Redis 7.0+ (query cache, session management)
+- **Caching Layer**: Redis 7.0+ (query cache, semantic cache, session management)
 - **Object Storage**: MinIO (S3-compatible, PDF storage)
 
 ### AI/ML Stack
-- **Embeddings**: OpenAI text-embedding-3-large (3072d), sentence-transformers (fallback)
-- **LLM**: OpenAI GPT-4o-mini (synthesis), GPT-3.5-turbo (fallback)
+- **Orchestration**: LangGraph (stateful query graph) — see [ADR-002](docs/adr/ADR-002-langgraph-orchestration.md)
+- **LLM Gateway**: LiteLLM proxy (model routing, fallbacks, spend tracking)
+- **Prompt Management**: Langfuse prompt registry with bundled local defaults (`services/shared/prompt_registry.py`)
+- **Embeddings**: OpenAI text-embedding-3-large, sentence-transformers (fallback). Dimension is
+  resolved from one source of truth in `services/shared/embedding_config.py` — see
+  [ADR-005](docs/adr/ADR-005-embedding-dimension-single-source.md)
+- **LLM**: OpenAI GPT-4o-mini (synthesis), configurable fallbacks via LiteLLM
 - **NER**: spaCy en_core_web_lg (entity extraction)
 - **Classification**: BART zero-shot (topic classification)
 - **Reranking**: cross-encoder/ms-marco-MiniLM-L-6-v2
 - **PDF Processing**: DocLing, PyMuPDF
+- **Evaluation**: Ragas against `evals/golden_dataset.json`
 
 ### Monitoring & Observability
 - **Metrics**: Prometheus (15s scrape interval)
-- **Visualization**: Grafana with custom dashboards
+- **Visualization**: Grafana with custom dashboards, including LLM cost & usage
 - **Logging**: Loki with structured JSON logs
-- **Tracing**: OpenTelemetry (correlation IDs)
+- **Tracing**: OpenTelemetry → Jaeger (correlation IDs)
+- **LLM Observability**: Langfuse (traces, prompt versions, evaluations)
 
 ---
 
@@ -138,12 +158,11 @@ API Gateway (Authentication, Rate Limiting, Routing)
 **Principle**: Use the right database for each specific data model and access pattern.
 
 **Databases and Use Cases**:
-1. **Weaviate**: Vector similarity search (semantic retrieval)
+1. **Weaviate**: Vector similarity search (semantic retrieval) and native BM25 (exact term matching)
 2. **ArangoDB**: Graph relationships (knowledge graph traversal)
-3. **OpenSearch**: Full-text search (exact term matching)
-4. **MongoDB**: Document metadata (user data, collections)
-5. **Redis**: Caching and sessions (performance optimization)
-6. **MinIO**: Object storage (PDF file storage)
+3. **MongoDB**: Document metadata (user data, collections)
+4. **Redis**: Caching and sessions (performance optimization)
+5. **MinIO**: Object storage (PDF file storage)
 
 **Rationale**: No single database excels at all use cases. Combining specialized databases provides optimal performance for each access pattern.
 
@@ -519,6 +538,10 @@ API Gateway (Authentication, Rate Limiting, Routing)
 - Query result caching
 
 **Key Components**:
+> The LangGraph execution engine in `services/query-service/app/graph/` is now the default path
+> (`ENABLE_LANGGRAPH=true`). The 7-agent pipeline below remains as the fallback when
+> `ENABLE_LANGGRAPH=false`. See [ADR-002](docs/adr/ADR-002-langgraph-orchestration.md).
+
 - **Query Router**: Intent classification, entity extraction, plan generation
 - **7-Agent Pipeline**:
   1. Query Understanding Agent (0.1-0.3s)
@@ -532,11 +555,11 @@ API Gateway (Authentication, Rate Limiting, Routing)
 - **Query Cache**: Redis with 1-hour TTL
 
 **Dependencies**:
-- Weaviate: Vector search
+- Weaviate: Vector search and BM25 sparse retrieval
 - ArangoDB: Graph traversal, metadata enrichment
-- OpenSearch: Full-text search
-- Redis: Query caching
-- OpenAI: LLM synthesis
+- Redis: Query caching and semantic cache
+- LiteLLM: LLM synthesis (routing, fallbacks, spend tracking)
+- Langfuse *(optional)*: Prompt registry and LLM traces
 
 **Performance**:
 - Cache hit: 50ms
@@ -896,7 +919,7 @@ for page in pdf:
 3. **Retrieval Agents (parallel)**
 
    * **Vector retriever** (Weaviate): query with vector + metadata filters. Can search meta-embeddings for graph-aware recall first.
-   * **Sparse retriever** (OpenSearch / BM25 or SPLADE): exact error codes, CLI commands, bug IDs.
+   * **Sparse retriever** (Weaviate BM25): exact error codes, CLI commands, bug IDs.
    * **Graph retriever** (ArangoDB): seed nodes (device, error code) and traverse 1–2 hops to collect candidate Procedures/Bugs/Cases (GraphRAG style).
 
 4. **Fusion & Rerank**

@@ -1,16 +1,26 @@
-kafka-python-ng==2.2.2
-redis==5.2.1
-python-arango==8.2.2
-pydantic==2.11.10
-pydantic-settings==2.11.0
-python-dotenv==1.1.1
-regex==2025.9.1
-tenacity==9.1.2
-prometheus-client==0.22.1
-opentelemetry-api==1.24.0
+kafka-python==3.0.9
+redis==8.1.0
+python-arango==8.3.3
+pydantic==2.13.4
+pydantic-settings==2.14.2
+python-dotenv==1.2.2
+# regex is retained: the code uses the stdlib `re` module, but regex is a
+# transitive requirement elsewhere in the resolved set and pinning it here keeps
+# the version stable. It is ~800KB, so removing the pin buys nothing.
+regex==2026.7.19
+tenacity==9.1.4
+prometheus-client==0.26.0
+opentelemetry-api==1.44.0
+opentelemetry-sdk==1.44.0
+opentelemetry-exporter-otlp==1.44.0
+opentelemetry-instrumentation-fastapi==0.65b0
 
 # Enhanced graph operations dependencies
-celery==5.5.3
-typing-extensions==4.15.0
-networkx==3.3.0
+# celery and networkx removed: neither appears in any import across
+# services/arangodb-updater. This service is a Kafka consumer that writes graph
+# documents through python-arango; graph algorithms run inside ArangoDB, not in
+# networkx. celery brought kombu, billiard, amqp, vine and click-* with it.
+typing-extensions==4.16.0
 
+# OpenTelemetry (managed by scripts/sync_otel_requirements.py)
+opentelemetry-instrumentation-httpx==0.65b0

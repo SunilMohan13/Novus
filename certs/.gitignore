@@ -1,0 +1,7 @@
+# Certificates are per-network, so they are supplied locally rather than committed.
+# The directory itself is tracked (via README.md and this file) because the Dockerfiles
+# COPY it unconditionally, and COPY of a missing path fails the build.
+*.crt
+*.pem
+*.cer
+*.der

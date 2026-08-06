@@ -60,7 +60,6 @@ This document describes the system management scripts available for the Novus pl
    - MinIO
    - Weaviate
    - ArangoDB
-   - OpenSearch
 
 2. **Core Services**:
    - Collection Registry
@@ -69,22 +68,33 @@ This document describes the system management scripts available for the Novus pl
    - Embedding Service
    - Weaviate Manager
    - ArangoDB Updater
+   - Knowledge Compiler
+   - Knowledge Validator
+   - Community Detector
+   - Knowledge Freshness
    - Memory Service
    - Query Service
    - API Gateway
 
-3. **Monitoring** (optional):
+3. **AI Platform**:
+   - LiteLLM proxy
+   - Langfuse + Langfuse Postgres
+
+4. **Monitoring** (optional):
    - Prometheus
    - Grafana
    - Jaeger
-   - cAdvisor
    - Pushgateway
    - Loki
    - Promtail
    - Redis Exporter
 
-4. **UI** (optional):
+5. **UI** (optional):
    - Novus Chat
+
+> **Stale reference:** the script still lists `cadvisor` in its startup sequence, but cAdvisor is
+> not defined in `docker-compose.yaml` at all, so that step is a no-op. Start the default stack
+> with `docker compose up -d` to get exactly what the Compose file defines.
 
 ---
 
@@ -234,7 +244,11 @@ This document describes the system management scripts available for the Novus pl
 # 1. Copy environment file
 cp env.example .env
 
-# 2. Edit .env and add your OPENAI_API_KEY
+# 2. Edit .env and fill in the required secrets — Compose refuses to start without them:
+#    JWT_SECRET, MONGO_URI, MONGO_INITDB_ROOT_USERNAME, MONGO_INITDB_ROOT_PASSWORD,
+#    ARANGO_ROOT_PASSWORD, ARANGO_PASSWORD, MINIO_ROOT_USER, MINIO_ROOT_PASSWORD,
+#    MINIO_ACCESS_KEY, MINIO_SECRET_KEY, WEAVIATE_API_KEY, LITELLM_MASTER_KEY,
+#    GRAFANA_ADMIN_PASSWORD (plus OPENAI_API_KEY for hosted models)
 nano .env
 
 # 3. Build and start system
@@ -410,7 +424,12 @@ All scripts use:
 - Upload Service: `http://localhost:8001/health`
 - Query Service: `http://localhost:8002/health`
 - Collection Registry: `http://localhost:8003/health`
-- Memory Service: `http://localhost:8005/health`
+- PDF Processing Service (metrics): `http://localhost:8004/metrics`
+
+Embedding Service, Weaviate Manager, ArangoDB Updater, Knowledge Compiler, Knowledge Validator,
+Community Detector, Knowledge Freshness, and Memory Service are background workers with no
+published ports. Check them with
+`docker compose ps` and `docker compose logs -f <service>`.
 
 ### Infrastructure
 - Weaviate: `http://localhost:8080/v1/.well-known/ready`
@@ -420,10 +439,15 @@ All scripts use:
 - MongoDB: `mongosh --eval "db.adminCommand('ping')"` (via Docker exec)
 - Kafka: `kafka-broker-api-versions.sh` (via Docker exec)
 
+### AI Platform
+- LiteLLM: `http://localhost:4000/health`
+- Langfuse: `http://localhost:3001`
+
 ### Monitoring
 - Prometheus: `http://localhost:9090/-/healthy`
 - Grafana: `http://localhost:3000/api/health`
 - Jaeger: `http://localhost:16686`
+- Loki: `http://localhost:3100/ready`
 
 ---
 
@@ -488,9 +512,10 @@ docker stats
 
 ## 📚 Additional Resources
 
-- **Quick Start**: See `QUICK_START.md`
+- **Quick Start**: See the Quick Start section of `README.md`
 - **Full Documentation**: See `SERVICES_DOCUMENTATION.md`
 - **Architecture**: See `Desgin-Document.md`
-- **Monitoring**: See `monitoring/docs/OBSERVABILITY_GUIDE.md`
+- **Architecture Decisions**: See `docs/adr/`
+- **Monitoring**: See `monitoring/README.md`
 - **README**: See `README.md`
 
