@@ -463,6 +463,9 @@ services:
       - AZURE_ENDPOINT=${AZURE_ENDPOINT}
       - AZURE_API_VERSION=${AZURE_API_VERSION:-2023-08-01-preview}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-http://langfuse:3000}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}
       # spaCy's en_core_web_lg is no longer installed as a pip wheel in the image
       # (~590MB). It is downloaded once to the shared model_cache volume by
       # model-warmer and loaded from $SPACY_DATA/$SPACY_MODEL. If the model is
@@ -857,6 +860,9 @@ services:
       - LLM_PROVIDER=${LLM_PROVIDER:-openai}
       - GRAPH_LLM_MODEL=${GRAPH_LLM_MODEL:-gpt-4}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-http://langfuse:3000}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}
       - ENTITY_CONFIDENCE_THRESHOLD=${ENTITY_CONFIDENCE_THRESHOLD:-0.6}
     volumes:
       - ./services/shared:/app/shared:ro
@@ -1165,6 +1171,9 @@ services:
       - AZURE_ENDPOINT=${AZURE_ENDPOINT}
       - AZURE_API_VERSION=${AZURE_API_VERSION:-2023-08-01-preview}
       - GRAPH_LLM_MODEL=${GRAPH_LLM_MODEL:-gpt-4}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-http://langfuse:3000}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       - SPARSE_RETRIEVER_BACKEND=${SPARSE_RETRIEVER_BACKEND:-weaviate}
       - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-1536}

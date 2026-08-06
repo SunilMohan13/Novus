@@ -1,4 +1,5 @@
 import logging
+import os
 from typing import Optional
 
 from ..config import settings
@@ -68,6 +69,38 @@ class LLMFactory:
         
         if llm and settings.enable_llm_caching:
             self.cache_manager.cache_llm(llm, model_key)
+        
+        # Integrate Langfuse callback handler if configured
+        if llm:
+            langfuse_host = os.getenv("LANGFUSE_HOST") or os.getenv("LANGFUSE_HOST_ENV")
+            langfuse_public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
+            langfuse_secret_key = os.getenv("LANGFUSE_SECRET_KEY")
+            if langfuse_host and langfuse_public_key and langfuse_secret_key:
+                try:
+                    from langfuse.callback import CallbackHandler
+                    handler = CallbackHandler(
+                        host=langfuse_host,
+                        public_key=langfuse_public_key,
+                        secret_key=langfuse_secret_key
+                    )
+                    # For Langchain objects, we append to their callbacks list
+                    if hasattr(llm, "callbacks"):
+                        if llm.callbacks is None:
+                            llm.callbacks = []
+                        # Avoid adding duplicates
+                        if not any(isinstance(cb, CallbackHandler) for cb in llm.callbacks):
+                            llm.callbacks.append(handler)
+                            logger.info("Successfully integrated Langfuse CallbackHandler with LLM instance")
+                    else:
+                        # Fallback for standard run_kwargs or model_kwargs if callbacks is not directly a property
+                        if not hasattr(llm, "config") or llm.config is None:
+                            llm.config = {}
+                        if "callbacks" not in llm.config:
+                            llm.config["callbacks"] = []
+                        llm.config["callbacks"].append(handler)
+                        logger.info("Integrated Langfuse CallbackHandler via config dict")
+                except Exception as e:
+                    logger.warning(f"Failed to integrate Langfuse callback handler: {e}")
         
         return llm
     

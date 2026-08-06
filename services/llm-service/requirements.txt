@@ -12,4 +12,5 @@ torch==2.13.0
 numpy==2.4.6
 redis==8.1.0
 xxhash==3.8.1
+langfuse>=2.0.0
 
