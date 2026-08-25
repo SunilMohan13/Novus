@@ -34,9 +34,8 @@ graph TB
     
     %% Storage Layer
     subgraph "Storage Layer"
-        WEAVIATE[("(Weaviate Vector DB)")]
+        WEAVIATE[("(Weaviate Vector DB + BM25)")]
         ARANGO[("(ArangoDB Knowledge Graph)")]
-        OPENSEARCH[("(OpenSearch Sparse Retrieval)")]
         MONGO[("(MongoDB Metadata)")]
         REDIS[("(Redis Cache)")]
         MINIO[("(MinIO Object Storage)")]
@@ -72,7 +71,6 @@ graph TB
     
     QUERY --> WEAVIATE
     QUERY --> ARANGO
-    QUERY --> OPENSEARCH
     QUERY --> REGISTRY
     QUERY --> MEMORY
     

@@ -114,6 +114,22 @@ except ImportError:
         def create_error_response(message: str, code: int = 500):
             return {"error": message, "code": code}
 
+# Weaviate runs with API key auth enabled, so every client needs credentials.
+try:
+    from novus_shared.weaviate_auth import get_weaviate_auth
+except ImportError:
+    sys.path.append(os.path.join(os.path.dirname(__file__), '../../../shared'))
+    try:
+        from weaviate_auth import get_weaviate_auth
+    except ImportError:
+        def get_weaviate_auth(api_key: Optional[str] = None) -> Optional[Any]:
+            key = (api_key if api_key is not None else os.getenv("WEAVIATE_API_KEY", "")) or ""
+            key = key.strip()
+            if not key or key.lower() in ("none", "null", "changeme"):
+                return None
+            from weaviate.classes.init import Auth
+            return Auth.api_key(key)
+
 # Export all imports for easy access
 __all__ = [
     'setup_logging',
@@ -134,5 +150,6 @@ __all__ = [
     'RateLimitException',
     'ErrorCode',
     'handle_exception',
-    'create_error_response'
+    'create_error_response',
+    'get_weaviate_auth'
 ]

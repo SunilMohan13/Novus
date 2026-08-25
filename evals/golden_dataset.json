@@ -1,0 +1,552 @@
+[
+  {
+    "id": "golden-001",
+    "query": "How do I configure BGP route reflectors for enterprise deployments?",
+    "expected_domain": "networking",
+    "expected_intent": "troubleshooting",
+    "reference_answer": "Reference guidance for BGP route reflectors under networking domain with troubleshooting intent.",
+    "ground_truth": "Reference guidance for BGP route reflectors under networking domain with troubleshooting intent.",
+    "contexts": [
+      "Reference guidance for BGP route reflectors under networking domain with troubleshooting intent."
+    ]
+  },
+  {
+    "id": "golden-002",
+    "query": "What causes OSPF areas failures in production?",
+    "expected_domain": "routing",
+    "expected_intent": "configuration",
+    "reference_answer": "Reference guidance for OSPF areas under routing domain with configuration intent.",
+    "ground_truth": "Reference guidance for OSPF areas under routing domain with configuration intent.",
+    "contexts": [
+      "Reference guidance for OSPF areas under routing domain with configuration intent."
+    ]
+  },
+  {
+    "id": "golden-003",
+    "query": "Explain VLAN segmentation best practices for multi-tenant environments.",
+    "expected_domain": "switching",
+    "expected_intent": "how_to",
+    "reference_answer": "Reference guidance for VLAN segmentation under switching domain with how_to intent.",
+    "ground_truth": "Reference guidance for VLAN segmentation under switching domain with how_to intent.",
+    "contexts": [
+      "Reference guidance for VLAN segmentation under switching domain with how_to intent."
+    ]
+  },
+  {
+    "id": "golden-004",
+    "query": "Compare 802.1X authentication options for high availability.",
+    "expected_domain": "wireless",
+    "expected_intent": "definition",
+    "reference_answer": "Reference guidance for 802.1X authentication under wireless domain with definition intent.",
+    "ground_truth": "Reference guidance for 802.1X authentication under wireless domain with definition intent.",
+    "contexts": [
+      "Reference guidance for 802.1X authentication under wireless domain with definition intent."
+    ]
+  },
+  {
+    "id": "golden-005",
+    "query": "Troubleshoot IPsec VPN tunnels connectivity issues step by step.",
+    "expected_domain": "security",
+    "expected_intent": "incident",
+    "reference_answer": "Reference guidance for IPsec VPN tunnels under security domain with incident intent.",
+    "ground_truth": "Reference guidance for IPsec VPN tunnels under security domain with incident intent.",
+    "contexts": [
+      "Reference guidance for IPsec VPN tunnels under security domain with incident intent."
+    ]
+  },
+  {
+    "id": "golden-006",
+    "query": "How do I configure Kubernetes ingress for enterprise deployments?",
+    "expected_domain": "cloud",
+    "expected_intent": "upgrade",
+    "reference_answer": "Reference guidance for Kubernetes ingress under cloud domain with upgrade intent.",
+    "ground_truth": "Reference guidance for Kubernetes ingress under cloud domain with upgrade intent.",
+    "contexts": [
+      "Reference guidance for Kubernetes ingress under cloud domain with upgrade intent."
+    ]
+  },
+  {
+    "id": "golden-007",
+    "query": "What causes S3 lifecycle policies failures in production?",
+    "expected_domain": "storage",
+    "expected_intent": "comparison",
+    "reference_answer": "Reference guidance for S3 lifecycle policies under storage domain with comparison intent.",
+    "ground_truth": "Reference guidance for S3 lifecycle policies under storage domain with comparison intent.",
+    "contexts": [
+      "Reference guidance for S3 lifecycle policies under storage domain with comparison intent."
+    ]
+  },
+  {
+    "id": "golden-008",
+    "query": "Explain Prometheus alerting best practices for multi-tenant environments.",
+    "expected_domain": "monitoring",
+    "expected_intent": "best_practice",
+    "reference_answer": "Reference guidance for Prometheus alerting under monitoring domain with best_practice intent.",
+    "ground_truth": "Reference guidance for Prometheus alerting under monitoring domain with best_practice intent.",
+    "contexts": [
+      "Reference guidance for Prometheus alerting under monitoring domain with best_practice intent."
+    ]
+  },
+  {
+    "id": "golden-009",
+    "query": "Compare CI/CD pipelines options for high availability.",
+    "expected_domain": "devops",
+    "expected_intent": "architecture",
+    "reference_answer": "Reference guidance for CI/CD pipelines under devops domain with architecture intent.",
+    "ground_truth": "Reference guidance for CI/CD pipelines under devops domain with architecture intent.",
+    "contexts": [
+      "Reference guidance for CI/CD pipelines under devops domain with architecture intent."
+    ]
+  },
+  {
+    "id": "golden-010",
+    "query": "Troubleshoot MongoDB replica sets connectivity issues step by step.",
+    "expected_domain": "database",
+    "expected_intent": "compliance",
+    "reference_answer": "Reference guidance for MongoDB replica sets under database domain with compliance intent.",
+    "ground_truth": "Reference guidance for MongoDB replica sets under database domain with compliance intent.",
+    "contexts": [
+      "Reference guidance for MongoDB replica sets under database domain with compliance intent."
+    ]
+  },
+  {
+    "id": "golden-011",
+    "query": "How do I configure EVPN VXLAN for enterprise deployments?",
+    "expected_domain": "networking",
+    "expected_intent": "troubleshooting",
+    "reference_answer": "Reference guidance for EVPN VXLAN under networking domain with troubleshooting intent.",
+    "ground_truth": "Reference guidance for EVPN VXLAN under networking domain with troubleshooting intent.",
+    "contexts": [
+      "Reference guidance for EVPN VXLAN under networking domain with troubleshooting intent."
+    ]
+  },
+  {
+    "id": "golden-012",
+    "query": "What causes SD-WAN policies failures in production?",
+    "expected_domain": "routing",
+    "expected_intent": "configuration",
+    "reference_answer": "Reference guidance for SD-WAN policies under routing domain with configuration intent.",
+    "ground_truth": "Reference guidance for SD-WAN policies under routing domain with configuration intent.",
+    "contexts": [
+      "Reference guidance for SD-WAN policies under routing domain with configuration intent."
+    ]
+  },
+  {
+    "id": "golden-013",
+    "query": "Explain firewall rule baselines best practices for multi-tenant environments.",
+    "expected_domain": "switching",
+    "expected_intent": "how_to",
+    "reference_answer": "Reference guidance for firewall rule baselines under switching domain with how_to intent.",
+    "ground_truth": "Reference guidance for firewall rule baselines under switching domain with how_to intent.",
+    "contexts": [
+      "Reference guidance for firewall rule baselines under switching domain with how_to intent."
+    ]
+  },
+  {
+    "id": "golden-014",
+    "query": "Compare TLS certificate rotation options for high availability.",
+    "expected_domain": "wireless",
+    "expected_intent": "definition",
+    "reference_answer": "Reference guidance for TLS certificate rotation under wireless domain with definition intent.",
+    "ground_truth": "Reference guidance for TLS certificate rotation under wireless domain with definition intent.",
+    "contexts": [
+      "Reference guidance for TLS certificate rotation under wireless domain with definition intent."
+    ]
+  },
+  {
+    "id": "golden-015",
+    "query": "Troubleshoot log retention policies connectivity issues step by step.",
+    "expected_domain": "security",
+    "expected_intent": "incident",
+    "reference_answer": "Reference guidance for log retention policies under security domain with incident intent.",
+    "ground_truth": "Reference guidance for log retention policies under security domain with incident intent.",
+    "contexts": [
+      "Reference guidance for log retention policies under security domain with incident intent."
+    ]
+  },
+  {
+    "id": "golden-016",
+    "query": "How do I configure canary deployments for enterprise deployments?",
+    "expected_domain": "cloud",
+    "expected_intent": "upgrade",
+    "reference_answer": "Reference guidance for canary deployments under cloud domain with upgrade intent.",
+    "ground_truth": "Reference guidance for canary deployments under cloud domain with upgrade intent.",
+    "contexts": [
+      "Reference guidance for canary deployments under cloud domain with upgrade intent."
+    ]
+  },
+  {
+    "id": "golden-017",
+    "query": "What causes graph query optimization failures in production?",
+    "expected_domain": "storage",
+    "expected_intent": "comparison",
+    "reference_answer": "Reference guidance for graph query optimization under storage domain with comparison intent.",
+    "ground_truth": "Reference guidance for graph query optimization under storage domain with comparison intent.",
+    "contexts": [
+      "Reference guidance for graph query optimization under storage domain with comparison intent."
+    ]
+  },
+  {
+    "id": "golden-018",
+    "query": "Explain hybrid search tuning best practices for multi-tenant environments.",
+    "expected_domain": "monitoring",
+    "expected_intent": "best_practice",
+    "reference_answer": "Reference guidance for hybrid search tuning under monitoring domain with best_practice intent.",
+    "ground_truth": "Reference guidance for hybrid search tuning under monitoring domain with best_practice intent.",
+    "contexts": [
+      "Reference guidance for hybrid search tuning under monitoring domain with best_practice intent."
+    ]
+  },
+  {
+    "id": "golden-019",
+    "query": "Compare tenant isolation options for high availability.",
+    "expected_domain": "devops",
+    "expected_intent": "architecture",
+    "reference_answer": "Reference guidance for tenant isolation under devops domain with architecture intent.",
+    "ground_truth": "Reference guidance for tenant isolation under devops domain with architecture intent.",
+    "contexts": [
+      "Reference guidance for tenant isolation under devops domain with architecture intent."
+    ]
+  },
+  {
+    "id": "golden-020",
+    "query": "Troubleshoot embedding dimension alignment connectivity issues step by step.",
+    "expected_domain": "database",
+    "expected_intent": "compliance",
+    "reference_answer": "Reference guidance for embedding dimension alignment under database domain with compliance intent.",
+    "ground_truth": "Reference guidance for embedding dimension alignment under database domain with compliance intent.",
+    "contexts": [
+      "Reference guidance for embedding dimension alignment under database domain with compliance intent."
+    ]
+  },
+  {
+    "id": "golden-021",
+    "query": "How do I configure Kafka DLQ handling for enterprise deployments?",
+    "expected_domain": "networking",
+    "expected_intent": "troubleshooting",
+    "reference_answer": "Reference guidance for Kafka DLQ handling under networking domain with troubleshooting intent.",
+    "ground_truth": "Reference guidance for Kafka DLQ handling under networking domain with troubleshooting intent.",
+    "contexts": [
+      "Reference guidance for Kafka DLQ handling under networking domain with troubleshooting intent."
+    ]
+  },
+  {
+    "id": "golden-022",
+    "query": "What causes Docling chunking failures in production?",
+    "expected_domain": "routing",
+    "expected_intent": "configuration",
+    "reference_answer": "Reference guidance for Docling chunking under routing domain with configuration intent.",
+    "ground_truth": "Reference guidance for Docling chunking under routing domain with configuration intent.",
+    "contexts": [
+      "Reference guidance for Docling chunking under routing domain with configuration intent."
+    ]
+  },
+  {
+    "id": "golden-023",
+    "query": "Explain Weaviate multi-tenancy best practices for multi-tenant environments.",
+    "expected_domain": "switching",
+    "expected_intent": "how_to",
+    "reference_answer": "Reference guidance for Weaviate multi-tenancy under switching domain with how_to intent.",
+    "ground_truth": "Reference guidance for Weaviate multi-tenancy under switching domain with how_to intent.",
+    "contexts": [
+      "Reference guidance for Weaviate multi-tenancy under switching domain with how_to intent."
+    ]
+  },
+  {
+    "id": "golden-024",
+    "query": "Compare ArangoDB graph traversal options for high availability.",
+    "expected_domain": "wireless",
+    "expected_intent": "definition",
+    "reference_answer": "Reference guidance for ArangoDB graph traversal under wireless domain with definition intent.",
+    "ground_truth": "Reference guidance for ArangoDB graph traversal under wireless domain with definition intent.",
+    "contexts": [
+      "Reference guidance for ArangoDB graph traversal under wireless domain with definition intent."
+    ]
+  },
+  {
+    "id": "golden-025",
+    "query": "Troubleshoot cross-encoder reranking connectivity issues step by step.",
+    "expected_domain": "security",
+    "expected_intent": "incident",
+    "reference_answer": "Reference guidance for cross-encoder reranking under security domain with incident intent.",
+    "ground_truth": "Reference guidance for cross-encoder reranking under security domain with incident intent.",
+    "contexts": [
+      "Reference guidance for cross-encoder reranking under security domain with incident intent."
+    ]
+  },
+  {
+    "id": "golden-026",
+    "query": "How do I configure LangGraph execution plans for enterprise deployments?",
+    "expected_domain": "cloud",
+    "expected_intent": "upgrade",
+    "reference_answer": "Reference guidance for LangGraph execution plans under cloud domain with upgrade intent.",
+    "ground_truth": "Reference guidance for LangGraph execution plans under cloud domain with upgrade intent.",
+    "contexts": [
+      "Reference guidance for LangGraph execution plans under cloud domain with upgrade intent."
+    ]
+  },
+  {
+    "id": "golden-027",
+    "query": "What causes rate limiting failures in production?",
+    "expected_domain": "storage",
+    "expected_intent": "comparison",
+    "reference_answer": "Reference guidance for rate limiting under storage domain with comparison intent.",
+    "ground_truth": "Reference guidance for rate limiting under storage domain with comparison intent.",
+    "contexts": [
+      "Reference guidance for rate limiting under storage domain with comparison intent."
+    ]
+  },
+  {
+    "id": "golden-028",
+    "query": "Explain JWT tenant binding best practices for multi-tenant environments.",
+    "expected_domain": "monitoring",
+    "expected_intent": "best_practice",
+    "reference_answer": "Reference guidance for JWT tenant binding under monitoring domain with best_practice intent.",
+    "ground_truth": "Reference guidance for JWT tenant binding under monitoring domain with best_practice intent.",
+    "contexts": [
+      "Reference guidance for JWT tenant binding under monitoring domain with best_practice intent."
+    ]
+  },
+  {
+    "id": "golden-029",
+    "query": "Compare OpenSearch BM25 options for high availability.",
+    "expected_domain": "devops",
+    "expected_intent": "architecture",
+    "reference_answer": "Reference guidance for OpenSearch BM25 under devops domain with architecture intent.",
+    "ground_truth": "Reference guidance for OpenSearch BM25 under devops domain with architecture intent.",
+    "contexts": [
+      "Reference guidance for OpenSearch BM25 under devops domain with architecture intent."
+    ]
+  },
+  {
+    "id": "golden-030",
+    "query": "Troubleshoot vector index maintenance connectivity issues step by step.",
+    "expected_domain": "database",
+    "expected_intent": "compliance",
+    "reference_answer": "Reference guidance for vector index maintenance under database domain with compliance intent.",
+    "ground_truth": "Reference guidance for vector index maintenance under database domain with compliance intent.",
+    "contexts": [
+      "Reference guidance for vector index maintenance under database domain with compliance intent."
+    ]
+  },
+  {
+    "id": "golden-031",
+    "query": "How do I configure memory service retention for enterprise deployments?",
+    "expected_domain": "networking",
+    "expected_intent": "troubleshooting",
+    "reference_answer": "Reference guidance for memory service retention under networking domain with troubleshooting intent.",
+    "ground_truth": "Reference guidance for memory service retention under networking domain with troubleshooting intent.",
+    "contexts": [
+      "Reference guidance for memory service retention under networking domain with troubleshooting intent."
+    ]
+  },
+  {
+    "id": "golden-032",
+    "query": "What causes feedback loop analytics failures in production?",
+    "expected_domain": "routing",
+    "expected_intent": "configuration",
+    "reference_answer": "Reference guidance for feedback loop analytics under routing domain with configuration intent.",
+    "ground_truth": "Reference guidance for feedback loop analytics under routing domain with configuration intent.",
+    "contexts": [
+      "Reference guidance for feedback loop analytics under routing domain with configuration intent."
+    ]
+  },
+  {
+    "id": "golden-033",
+    "query": "Explain incident runbooks best practices for multi-tenant environments.",
+    "expected_domain": "switching",
+    "expected_intent": "how_to",
+    "reference_answer": "Reference guidance for incident runbooks under switching domain with how_to intent.",
+    "ground_truth": "Reference guidance for incident runbooks under switching domain with how_to intent.",
+    "contexts": [
+      "Reference guidance for incident runbooks under switching domain with how_to intent."
+    ]
+  },
+  {
+    "id": "golden-034",
+    "query": "Compare penetration test scope options for high availability.",
+    "expected_domain": "wireless",
+    "expected_intent": "definition",
+    "reference_answer": "Reference guidance for penetration test scope under wireless domain with definition intent.",
+    "ground_truth": "Reference guidance for penetration test scope under wireless domain with definition intent.",
+    "contexts": [
+      "Reference guidance for penetration test scope under wireless domain with definition intent."
+    ]
+  },
+  {
+    "id": "golden-035",
+    "query": "Troubleshoot disaster recovery failover connectivity issues step by step.",
+    "expected_domain": "security",
+    "expected_intent": "incident",
+    "reference_answer": "Reference guidance for disaster recovery failover under security domain with incident intent.",
+    "ground_truth": "Reference guidance for disaster recovery failover under security domain with incident intent.",
+    "contexts": [
+      "Reference guidance for disaster recovery failover under security domain with incident intent."
+    ]
+  },
+  {
+    "id": "golden-036",
+    "query": "How do I configure backup verification for enterprise deployments?",
+    "expected_domain": "cloud",
+    "expected_intent": "upgrade",
+    "reference_answer": "Reference guidance for backup verification under cloud domain with upgrade intent.",
+    "ground_truth": "Reference guidance for backup verification under cloud domain with upgrade intent.",
+    "contexts": [
+      "Reference guidance for backup verification under cloud domain with upgrade intent."
+    ]
+  },
+  {
+    "id": "golden-037",
+    "query": "What causes patch management failures in production?",
+    "expected_domain": "storage",
+    "expected_intent": "comparison",
+    "reference_answer": "Reference guidance for patch management under storage domain with comparison intent.",
+    "ground_truth": "Reference guidance for patch management under storage domain with comparison intent.",
+    "contexts": [
+      "Reference guidance for patch management under storage domain with comparison intent."
+    ]
+  },
+  {
+    "id": "golden-038",
+    "query": "Explain capacity planning best practices for multi-tenant environments.",
+    "expected_domain": "monitoring",
+    "expected_intent": "best_practice",
+    "reference_answer": "Reference guidance for capacity planning under monitoring domain with best_practice intent.",
+    "ground_truth": "Reference guidance for capacity planning under monitoring domain with best_practice intent.",
+    "contexts": [
+      "Reference guidance for capacity planning under monitoring domain with best_practice intent."
+    ]
+  },
+  {
+    "id": "golden-039",
+    "query": "Compare SLO error budgets options for high availability.",
+    "expected_domain": "devops",
+    "expected_intent": "architecture",
+    "reference_answer": "Reference guidance for SLO error budgets under devops domain with architecture intent.",
+    "ground_truth": "Reference guidance for SLO error budgets under devops domain with architecture intent.",
+    "contexts": [
+      "Reference guidance for SLO error budgets under devops domain with architecture intent."
+    ]
+  },
+  {
+    "id": "golden-040",
+    "query": "Troubleshoot API gateway routing connectivity issues step by step.",
+    "expected_domain": "database",
+    "expected_intent": "compliance",
+    "reference_answer": "Reference guidance for API gateway routing under database domain with compliance intent.",
+    "ground_truth": "Reference guidance for API gateway routing under database domain with compliance intent.",
+    "contexts": [
+      "Reference guidance for API gateway routing under database domain with compliance intent."
+    ]
+  },
+  {
+    "id": "golden-041",
+    "query": "How do I configure collection registry versioning for enterprise deployments?",
+    "expected_domain": "networking",
+    "expected_intent": "troubleshooting",
+    "reference_answer": "Reference guidance for collection registry versioning under networking domain with troubleshooting intent.",
+    "ground_truth": "Reference guidance for collection registry versioning under networking domain with troubleshooting intent.",
+    "contexts": [
+      "Reference guidance for collection registry versioning under networking domain with troubleshooting intent."
+    ]
+  },
+  {
+    "id": "golden-042",
+    "query": "What causes upload idempotency failures in production?",
+    "expected_domain": "routing",
+    "expected_intent": "configuration",
+    "reference_answer": "Reference guidance for upload idempotency under routing domain with configuration intent.",
+    "ground_truth": "Reference guidance for upload idempotency under routing domain with configuration intent.",
+    "contexts": [
+      "Reference guidance for upload idempotency under routing domain with configuration intent."
+    ]
+  },
+  {
+    "id": "golden-043",
+    "query": "Explain PDF OCR fallback best practices for multi-tenant environments.",
+    "expected_domain": "switching",
+    "expected_intent": "how_to",
+    "reference_answer": "Reference guidance for PDF OCR fallback under switching domain with how_to intent.",
+    "ground_truth": "Reference guidance for PDF OCR fallback under switching domain with how_to intent.",
+    "contexts": [
+      "Reference guidance for PDF OCR fallback under switching domain with how_to intent."
+    ]
+  },
+  {
+    "id": "golden-044",
+    "query": "Compare entity extraction quality options for high availability.",
+    "expected_domain": "wireless",
+    "expected_intent": "definition",
+    "reference_answer": "Reference guidance for entity extraction quality under wireless domain with definition intent.",
+    "ground_truth": "Reference guidance for entity extraction quality under wireless domain with definition intent.",
+    "contexts": [
+      "Reference guidance for entity extraction quality under wireless domain with definition intent."
+    ]
+  },
+  {
+    "id": "golden-045",
+    "query": "Troubleshoot semantic relationship mining connectivity issues step by step.",
+    "expected_domain": "security",
+    "expected_intent": "incident",
+    "reference_answer": "Reference guidance for semantic relationship mining under security domain with incident intent.",
+    "ground_truth": "Reference guidance for semantic relationship mining under security domain with incident intent.",
+    "contexts": [
+      "Reference guidance for semantic relationship mining under security domain with incident intent."
+    ]
+  },
+  {
+    "id": "golden-046",
+    "query": "How do I configure query complexity routing for enterprise deployments?",
+    "expected_domain": "cloud",
+    "expected_intent": "upgrade",
+    "reference_answer": "Reference guidance for query complexity routing under cloud domain with upgrade intent.",
+    "ground_truth": "Reference guidance for query complexity routing under cloud domain with upgrade intent.",
+    "contexts": [
+      "Reference guidance for query complexity routing under cloud domain with upgrade intent."
+    ]
+  },
+  {
+    "id": "golden-047",
+    "query": "What causes exact cache keys failures in production?",
+    "expected_domain": "storage",
+    "expected_intent": "comparison",
+    "reference_answer": "Reference guidance for exact cache keys under storage domain with comparison intent.",
+    "ground_truth": "Reference guidance for exact cache keys under storage domain with comparison intent.",
+    "contexts": [
+      "Reference guidance for exact cache keys under storage domain with comparison intent."
+    ]
+  },
+  {
+    "id": "golden-048",
+    "query": "Explain streaming SSE responses best practices for multi-tenant environments.",
+    "expected_domain": "monitoring",
+    "expected_intent": "best_practice",
+    "reference_answer": "Reference guidance for streaming SSE responses under monitoring domain with best_practice intent.",
+    "ground_truth": "Reference guidance for streaming SSE responses under monitoring domain with best_practice intent.",
+    "contexts": [
+      "Reference guidance for streaming SSE responses under monitoring domain with best_practice intent."
+    ]
+  },
+  {
+    "id": "golden-049",
+    "query": "Compare RBAC authorization options for high availability.",
+    "expected_domain": "devops",
+    "expected_intent": "architecture",
+    "reference_answer": "Reference guidance for RBAC authorization under devops domain with architecture intent.",
+    "ground_truth": "Reference guidance for RBAC authorization under devops domain with architecture intent.",
+    "contexts": [
+      "Reference guidance for RBAC authorization under devops domain with architecture intent."
+    ]
+  },
+  {
+    "id": "golden-050",
+    "query": "Troubleshoot secret rotation connectivity issues step by step.",
+    "expected_domain": "database",
+    "expected_intent": "compliance",
+    "reference_answer": "Reference guidance for secret rotation under database domain with compliance intent.",
+    "ground_truth": "Reference guidance for secret rotation under database domain with compliance intent.",
+    "contexts": [
+      "Reference guidance for secret rotation under database domain with compliance intent."
+    ]
+  }
+]

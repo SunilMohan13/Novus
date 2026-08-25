@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings
 
 class LLMServiceSettings(BaseSettings):
     llm_provider: str = Field(default="azure", description="LLM provider: azure | openai | local")
-    embedding_provider: str = Field(default="hybrid", description="Embedding provider: openai | local | hybrid")
+    embedding_provider: str = Field(default="openai", description="Embedding provider (strict, single-provider): openai | local")
     
     enable_token_caching: bool = Field(default=True, description="Enable token caching")
     token_cache_ttl: float = Field(default=3300.0, description="Token cache TTL in seconds (55 minutes)")
@@ -26,8 +26,10 @@ class LLMServiceSettings(BaseSettings):
     azure_endpoint: str = Field(default="https://chat-ai.com", description="Azure OpenAI endpoint")
     azure_api_version: str = Field(default="2023-08-01-preview", description="Azure API version")
     
-    openai_api_key: str = Field(default="", description="OpenAI API key")
-    openai_api_url: str = Field(default="", description="OpenAI API base URL")
+    litellm_proxy_url: str = Field(default="", description="LiteLLM proxy base URL (Phase 1 AI optimization layer)")
+    litellm_master_key: str = Field(default="", description="LiteLLM master key when proxy auth enabled")
+    openai_api_key: str = Field(default="", description="OpenAI API key (sourced from OPENAI_API_KEY env / .env)")
+    openai_api_url: str = Field(default="", description="OpenAI API base URL (sourced from OPENAI_API_URL env / .env)")
     openai_embedding_model: str = Field(default="text-embedding-3-small", description="OpenAI embedding model")
     
     graph_llm_model: str = Field(default="gpt-4.1", description="Primary LLM model")
@@ -40,7 +42,11 @@ class LLMServiceSettings(BaseSettings):
     
     fallback_embedding_model: str = Field(default="sentence-transformers/all-mpnet-base-v2", description="Fallback local embedding model")
     tertiary_embedding_model: str = Field(default="sentence-transformers/all-MiniLM-L6-v2", description="Tertiary fallback embedding model")
-    local_model_cache_dir: str = Field(default="/tmp/model_cache", description="Local model cache directory (must be writable)")
+    # Defaults to the shared model_cache volume mount, which the model-warmer service
+    # pre-populates. The previous default of /tmp/model_cache resolved to a path with
+    # no volume behind it in services that did not override it, so any weights loaded
+    # through here were re-downloaded from Hugging Face on every container restart.
+    local_model_cache_dir: str = Field(default="/models/hf", description="Local model cache directory (must be writable)")
     
     enable_dimension_projection: bool = Field(default=True, description="Enable dimension projection for fallback models")
     target_embedding_dimension: int = Field(default=1536, description="Target dimension for all embeddings")
@@ -72,7 +78,7 @@ class LLMServiceSettings(BaseSettings):
 def get_settings() -> LLMServiceSettings:
     return LLMServiceSettings(
         llm_provider=os.getenv("LLM_PROVIDER", "azure"),
-        embedding_provider=os.getenv("EMBEDDING_PROVIDER", "hybrid"),
+        embedding_provider=os.getenv("EMBEDDING_PROVIDER", "openai"),
         enable_token_caching=os.getenv("ENABLE_TOKEN_CACHING", "true").lower() == "true",
         token_cache_ttl=float(os.getenv("TOKEN_CACHE_TTL", "3300")),
         enable_llm_caching=os.getenv("ENABLE_LLM_CACHING", "true").lower() == "true",
@@ -98,7 +104,7 @@ def get_settings() -> LLMServiceSettings:
         llm_retry_delay=int(os.getenv("LLM_RETRY_DELAY", "2")),
         fallback_embedding_model=os.getenv("FALLBACK_EMBEDDING_MODEL", "sentence-transformers/all-mpnet-base-v2"),
         tertiary_embedding_model=os.getenv("TERTIARY_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"),
-        local_model_cache_dir=os.getenv("LOCAL_MODEL_CACHE_DIR", "/tmp/model_cache"),
+        local_model_cache_dir=os.getenv("LOCAL_MODEL_CACHE_DIR", "/models/hf"),
         enable_dimension_projection=os.getenv("ENABLE_DIMENSION_PROJECTION", "true").lower() == "true",
         target_embedding_dimension=int(os.getenv("TARGET_EMBEDDING_DIMENSION", "1536")),
         projection_method=os.getenv("PROJECTION_METHOD", "learned"),

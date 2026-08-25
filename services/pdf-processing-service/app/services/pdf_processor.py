@@ -1,879 +1,872 @@
 """
-Optimized PDF processor with enhanced performance, parallel processing, and clean architecture.
+Single-pass PDF processor built on a warm Docling converter.
 
-This module provides a completely refactored PDF processing pipeline with:
-- Intelligent parallel processing for large PDFs
-- Optimized chunking strategies
-- Enhanced error handling and recovery
-- Comprehensive logging with correlation IDs
-- Memory-efficient processing
-- Robust DocLing integration
+What changed and why, since the previous design's costs were not obvious:
+
+* **One pass per document.** The PDF is no longer cut into 20-page temp files.
+  Each slice used to become a separate document to Docling, so a section spanning
+  pages 19-25 was torn in two and the second half lost its heading ancestry
+  entirely, leaving ``HierarchicalChunker`` nothing to attribute it to. A table
+  crossing the boundary became two unrelated fragments. That slicing existed only
+  to enable parallelism, and compose had parallelism switched off, so the accuracy
+  cost bought nothing.
+
+* **Warm models.** Converters are cached per configuration variant in
+  ``docling_pipeline`` and reused for the process lifetime, instead of a fresh
+  ``DocumentConverter`` (and a re-resolved tokenizer) per slice. A 200-page PDF
+  used to perform ten full model initialisations.
+
+* **Structure read from ``dl_meta``.** See ``chunk_builder``; the flat metadata
+  lookups this replaces could never match.
+
+* **Off the event loop.** Conversion runs in a warmed worker process, so the
+  Kafka heartbeat loop keeps running for the whole document.
+
+* **Loud failure.** Under-extraction raises ``ExtractionCoverageError`` instead of
+  returning an empty list that the caller marks ``CHUNKING_COMPLETED``.
 """
 
-import asyncio
-import logging
-import hashlib
-import time
-import os
-import tempfile
-import uuid
-from typing import List, Dict, Any, Optional, Tuple, AsyncGenerator
-from datetime import datetime, timezone
-from dataclasses import dataclass, field
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
-import concurrent.futures
-import multiprocessing as mp
-from contextlib import asynccontextmanager
-import warnings
+from __future__ import annotations
 
-import fitz  # PyMuPDF
-import numpy as np
-from PIL import Image
-from transformers import AutoTokenizer
-from transformers.utils import logging as hf_logging
+import asyncio
+import hashlib
+import logging
+import multiprocessing as mp
+import os
+import re
+import shutil
+import tempfile
+import time
+import uuid
+import warnings
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
 
 from ..config import OptimizedSettings as Settings
 from ..monitoring import (
-    record_docling_stage_duration, record_processing_speed,
-    record_chunk_generation_speed, set_worker_utilization, update_memory_usage,
-    record_deduplication_metrics, record_token_processing_rate
+    record_chunk_generation_speed,
+    record_deduplication_metrics,
+    record_docling_stage_duration,
+    record_processing_speed,
+    record_token_processing_rate,
+    set_worker_utilization,
+    update_memory_usage,
 )
+from . import chunk_builder
+from .docling_pipeline import ConverterVariant, get_chunker, get_converter, warm_up
+from .pdf_triage import (
+    DocumentTriage,
+    should_detect_tables,
+    should_use_ocr,
+    triage_pdf_bytes,
+)
+from .tokenization import get_token_counter
 
-# Suppress noisy warnings
-hf_logging.set_verbosity_error()
 warnings.filterwarnings("ignore", message=r".*Token indices sequence length is longer.*")
+
+
+def _quiet_transformers() -> None:
+    """
+    Silence HuggingFace's per-chunk token-length warnings.
+
+    Called from ``initialize`` rather than at import: transformers pulls in Torch,
+    and importing it here made this module — which is mostly pure decision logic —
+    unimportable without the full inference stack.
+    """
+    try:
+        from transformers.utils import logging as hf_logging
+
+        hf_logging.set_verbosity_error()
+    except ImportError:
+        pass
 
 logger = logging.getLogger(__name__)
 
 
+class ExtractionCoverageError(RuntimeError):
+    """
+    Raised when a document was not extracted well enough to be searchable.
+
+    Carries the diagnostics needed to decide what to do about the document, since
+    the point of failing is that a human can act on it.
+    """
+
+    def __init__(self, message: str, *, diagnostics: dict[str, Any]):
+        super().__init__(message)
+        self.diagnostics = diagnostics
+
+
 @dataclass
 class ProcessingContext:
-    """Enhanced processing context with correlation tracking"""
+    """Per-document correlation context."""
+
     event_id: str
     tenant_id: str
     correlation_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     start_time: float = field(default_factory=time.time)
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    stage_timers: Dict[str, float] = field(default_factory=dict)
-    
-    def log_info(self, message: str, **kwargs):
-        """Log with correlation context"""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def log_info(self, message: str, **kwargs: Any) -> None:
         logger.info(f"[{self.correlation_id}] {message}", extra=kwargs)
-    
-    def log_error(self, message: str, **kwargs):
-        """Log error with correlation context"""
+
+    def log_error(self, message: str, **kwargs: Any) -> None:
         logger.error(f"[{self.correlation_id}] {message}", extra=kwargs)
-    
-    def log_debug(self, message: str, **kwargs):
-        """Log debug with correlation context"""
+
+    def log_warning(self, message: str, **kwargs: Any) -> None:
+        logger.warning(f"[{self.correlation_id}] {message}", extra=kwargs)
+
+    def log_debug(self, message: str, **kwargs: Any) -> None:
         logger.debug(f"[{self.correlation_id}] {message}", extra=kwargs)
 
 
 @dataclass
-class ChunkingStrategy:
-    """Intelligent chunking strategy based on PDF characteristics"""
-    pages_per_chunk: int
-    max_tokens_per_chunk: int
-    overlap_tokens: int
-    use_parallel: bool
-    worker_count: int
-    
-    @classmethod
-    def determine_strategy(cls, page_count: int, file_size_mb: float, settings: Settings) -> 'ChunkingStrategy':
-        """Determine optimal chunking strategy based on PDF characteristics"""
-        
-        # Base strategy
-        pages_per_chunk = settings.docling_pages_per_chunk
-        max_tokens = settings.docling_max_tokens
-        overlap = settings.docling_overlap_tokens
-        
-        # Adjust based on PDF size
-        if page_count > 200:
-            # Very large PDF - use larger chunks to reduce overhead
-            pages_per_chunk = min(120, pages_per_chunk * 2)
-            max_tokens = min(2000, max_tokens * 1.5)
-        elif page_count < 20:
-            # Small PDF - use smaller chunks for better granularity
-            pages_per_chunk = max(10, pages_per_chunk // 2)
-            max_tokens = max(800, max_tokens * 0.8)
-        
-        # Determine parallelization - more aggressive for large PDFs
-        use_parallel = (
-            page_count >= 10 and  # Reduced threshold from 15 to 10
-            file_size_mb >= 1.0 and  # Reduced threshold from 3.0 to 1.0
-            settings.enable_parallel_processing and
-            not settings.enable_ocr  # Disable parallel if OCR is enabled
-        )
-        
-        # Auto-detect optimal worker count
-        if settings.docling_process_workers == 0:
-            # Auto-detect based on system resources and PDF size
-            optimal_workers = min(
-                max(2, os.cpu_count() // 2),  # Use half of available CPUs, minimum 2
-                max(1, page_count // pages_per_chunk),  # One worker per chunk
-                6  # Maximum 6 workers to avoid resource exhaustion
-            )
-        else:
-            optimal_workers = settings.docling_process_workers
-            
-        worker_count = optimal_workers if use_parallel else 1
-        
-        return cls(
-            pages_per_chunk=int(pages_per_chunk),
-            max_tokens_per_chunk=int(max_tokens),
-            overlap_tokens=int(overlap),
-            use_parallel=use_parallel,
-            worker_count=worker_count
-        )
+class ConversionPlan:
+    """What triage decided to do with this document."""
+
+    variant: ConverterVariant
+    triage: DocumentTriage
+    ocr_reason: str | None = None
+    table_skip_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "do_ocr": self.variant.do_ocr,
+            "do_table_structure": self.variant.do_table_structure,
+            "num_threads": self.variant.num_threads,
+            "document_timeout": self.variant.document_timeout,
+            "ocr_reason": self.ocr_reason,
+            "table_skip_reason": self.table_skip_reason,
+            "triage": self.triage.to_dict(),
+        }
 
 
-class OptimizedDoclingWorker:
-    """Optimized worker for DocLing processing with enhanced error handling"""
-    
-    @staticmethod
-    def process_chunk(args: Tuple[str, str, Dict[str, Any], str]) -> List[Tuple[str, int, str, Dict[str, Any], str]]:
-        """
-        Process a PDF chunk with DocLing - optimized worker function
-        
-        Args:
-            args: (pdf_path, event_id, config, correlation_id)
-            
-        Returns:
-            List of processed chunks: (chunk_id, sub_index, text, metadata, pdf_path)
-        """
-        pdf_path, event_id, config, correlation_id = args
-        
-        # Set up logging context
-        worker_logger = logging.getLogger(f"{__name__}.worker")
-        
-        def log_with_context(level, message, **kwargs):
-            getattr(worker_logger, level)(f"[{correlation_id}] {message}", **kwargs)
-        
-        try:
-            log_with_context("info", f"Starting DocLing processing for {pdf_path}")
-            
-            # Validate input file
-            if not os.path.exists(pdf_path):
-                raise FileNotFoundError(f"PDF file not found: {pdf_path}")
-            
-            # Set optimal environment variables for this worker
-            torch_threads = max(1, min(4, config.get("torch_num_threads", 2)))  # Limit threads per worker
-            os.environ.setdefault("OMP_NUM_THREADS", str(torch_threads))
-            os.environ.setdefault("MKL_NUM_THREADS", str(torch_threads))
-            os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")  # Avoid warnings in multiprocessing
-            
-            # Optimize for CPU processing
-            os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
-            os.environ.setdefault("TRANSFORMERS_OFFLINE", "0")  # Allow model downloads if needed
-            
-            # Set model cache directory to avoid re-downloads
-            cache_dir = "/tmp/model_cache"
-            easyocr_cache = "/tmp/model_cache/easyocr"
-            os.makedirs(cache_dir, exist_ok=True)
-            os.makedirs(easyocr_cache, exist_ok=True)
-            os.environ.setdefault("TRANSFORMERS_CACHE", cache_dir)
-            os.environ.setdefault("HF_HOME", cache_dir)
-            os.environ.setdefault("EASYOCR_MODULE_PATH", easyocr_cache)
-            
-            # Import DocLing components (inside worker to avoid serialization issues)
-            from langchain_docling import DoclingLoader
-            from docling.chunking import HybridChunker
-            from langchain_docling.loader import ExportType
-            from docling.document_converter import DocumentConverter, PdfFormatOption
-            from docling.datamodel.pipeline_options import PdfPipelineOptions
-            from docling.datamodel.base_models import InputFormat
-            import fcntl
-            import time
-            
-            # Initialize tokenizer with robust locking to prevent concurrent downloads
-            tokenizer_lock_file = f"{cache_dir}/tokenizer.lock"
-            max_retries = 3
-            retry_count = 0
-            
-            while retry_count < max_retries:
-                try:
-                    with open(tokenizer_lock_file, 'w') as lock_file:
-                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        tokenizer = AutoTokenizer.from_pretrained("BAAI/bge-base-en-v1.5")
-                        break
-                except (IOError, BlockingIOError):
-                    # Another process is downloading, wait and retry
-                    retry_count += 1
-                    wait_time = min(10 * retry_count, 30)  # Progressive backoff
-                    log_with_context("info", f"Waiting {wait_time}s for model download (attempt {retry_count}/{max_retries})")
-                    time.sleep(wait_time)
-                    
-                    if retry_count == max_retries:
-                        # Final attempt without lock
-                        tokenizer = AutoTokenizer.from_pretrained("BAAI/bge-base-en-v1.5")
-            
-            # CRITICAL: Create DocumentConverter with OCR DISABLED to prevent EasyOCR loading
-            log_with_context("info", "Creating DocumentConverter with OCR DISABLED")
-            pdf_pipeline_options = PdfPipelineOptions(
-                do_ocr=False,  # CRITICAL: Disable OCR to save ~2GB RAM and prevent EasyOCR downloads
-                do_table_structure=True,  # Keep table extraction
-            )
-            
-            # Create custom DocumentConverter with OCR disabled
-            custom_converter = DocumentConverter(
-                format_options={
-                    InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_pipeline_options)
-                }
-            )
-            log_with_context("info", "DocumentConverter created with OCR DISABLED")
-            
-            # Create DocLing loader with custom converter (OCR disabled) and chunker
-            loader = DoclingLoader(
-                file_path=[pdf_path],
-                converter=custom_converter,  # Pass our custom converter with OCR disabled
-                export_type=ExportType.DOC_CHUNKS,
-                chunker=HybridChunker(
-                    tokenizer="BAAI/bge-base-en-v1.5",
-                    max_tokens=config.get("max_tokens", 1500),
-                    overlap_tokens=config.get("overlap_tokens", 200),
-                    split_by_title=config.get("split_by_title", True),
-                    split_by_page=config.get("split_by_page", False),
-                ),
-            )
-            log_with_context("info", "DoclingLoader created with custom OCR-disabled converter")
-            
-            # Process chunks
-            chunks = loader.load()
-            log_with_context("info", f"DocLing processed {len(chunks)} raw chunks")
-            
-            # Convert to optimized format
-            processed_chunks = []
-            for i, chunk in enumerate(chunks):
-                try:
-                    content = chunk.page_content or ""
-                    metadata = chunk.metadata or {}
-                    
-                    # Skip empty or too-short chunks
-                    if len(content.strip()) < config.get("min_text_length", 50):
-                        continue
-                    
-                    # Apply intelligent text splitting if needed
-                    sub_chunks = OptimizedDoclingWorker._intelligent_text_split(
-                        content, 
-                        config.get("max_tokens", 1500),
-                        tokenizer
-                    )
-                    
-                    for sub_index, sub_text in enumerate(sub_chunks):
-                        if not sub_text.strip():
-                            continue
-                        
-                        # Generate stable chunk ID
-                        chunk_id = hashlib.sha256(
-                            f"{event_id}_{i}_{sub_index}_{sub_text[:100]}".encode()
-                        ).hexdigest()[:16]
-                        
-                        # Enhanced metadata
-                        chunk_metadata = {
-                            "chunk_type": metadata.get("chunk_type", "section"),
-                            "section_title": metadata.get("title", ""),
-                            "heading_level": metadata.get("heading_level"),
-                            "page_number": metadata.get("page_number"),
-                            "source_chunk_index": i,
-                            "token_count": len(tokenizer.encode(sub_text, add_special_tokens=False)),
-                            "processing_timestamp": datetime.now(timezone.utc).isoformat(),
-                        }
-                        
-                        processed_chunks.append((chunk_id, sub_index, sub_text, chunk_metadata, pdf_path))
-                
-                except Exception as e:
-                    log_with_context("warning", f"Error processing chunk {i}: {e}")
-                    continue
-            
-            log_with_context("info", f"Successfully processed {len(processed_chunks)} chunks")
-            return processed_chunks
-            
-        except Exception as e:
-            log_with_context("error", f"DocLing worker failed: {e}")
-            return []
-    
-    @staticmethod
-    def _intelligent_text_split(text: str, max_tokens: int, tokenizer) -> List[str]:
-        """Intelligent text splitting with sentence and paragraph awareness"""
-        if not text:
-            return []
-        
-        # Quick token check
-        tokens = tokenizer.encode(text, add_special_tokens=False)
-        if len(tokens) <= max_tokens:
-            return [text]
-        
-        # Split by paragraphs first
-        paragraphs = text.split('\n\n')
-        chunks = []
-        current_chunk = ""
-        current_tokens = 0
-        
-        for paragraph in paragraphs:
-            paragraph = paragraph.strip()
-            if not paragraph:
-                continue
-            
-            para_tokens = tokenizer.encode(paragraph, add_special_tokens=False)
-            para_token_count = len(para_tokens)
-            
-            if current_tokens + para_token_count <= max_tokens:
-                current_chunk += ("\n\n" if current_chunk else "") + paragraph
-                current_tokens += para_token_count
-            else:
-                if current_chunk:
-                    chunks.append(current_chunk)
-                
-                # Handle oversized paragraphs
-                if para_token_count > max_tokens:
-                    # Split by sentences
-                    import re
-                    sentences = re.split(r'(?<=[.!?])\s+', paragraph)
-                    temp_chunk = ""
-                    temp_tokens = 0
-                    
-                    for sentence in sentences:
-                        sent_tokens = len(tokenizer.encode(sentence, add_special_tokens=False))
-                        
-                        if temp_tokens + sent_tokens <= max_tokens:
-                            temp_chunk += (" " if temp_chunk else "") + sentence
-                            temp_tokens += sent_tokens
-                        else:
-                            if temp_chunk:
-                                chunks.append(temp_chunk)
-                            temp_chunk = sentence
-                            temp_tokens = sent_tokens
-                    
-                    current_chunk = temp_chunk
-                    current_tokens = temp_tokens
-                else:
-                    current_chunk = paragraph
-                    current_tokens = para_token_count
-        
-        if current_chunk:
-            chunks.append(current_chunk)
-        
-        return chunks if chunks else [text[:2000]]  # Fallback
+# --------------------------------------------------------------------------- #
+# Worker-process entry points
+#
+# These run inside the ProcessPoolExecutor, so they must be module-level and
+# picklable, and must not touch PDFProcessor state.
+# --------------------------------------------------------------------------- #
+
+_WORKER_WARMED = False
+
+
+def _worker_initializer(warm_variant: dict[str, Any], max_tokens: int, tokenizer_model: str) -> None:
+    """
+    Warm a worker process at creation time.
+
+    Model loading therefore lands during pool construction rather than inside the
+    first document's measured processing time.
+    """
+    global _WORKER_WARMED
+
+    # Keep intra-process thread pools from oversubscribing the container. Docling's
+    # own inference parallelism is set explicitly via AcceleratorOptions, so this
+    # only constrains incidental BLAS work.
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+    try:
+        warm_up(
+            ConverterVariant(**warm_variant),
+            max_tokens=max_tokens,
+            tokenizer_model=tokenizer_model,
+        )
+        _WORKER_WARMED = True
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Worker warm-up failed: %s", exc)
+
+
+def _convert_and_chunk(job: dict[str, Any]) -> dict[str, Any]:
+    """
+    Convert one whole PDF and chunk it. Runs in a worker process.
+
+    Returns a plain dict so the result pickles cheaply, and reports the Docling
+    conversion status so the caller can distinguish "no text in this document"
+    from "conversion failed".
+    """
+    pdf_path: str = job["pdf_path"]
+    variant = ConverterVariant(**job["variant"])
+    correlation_id: str = job["correlation_id"]
+    worker_logger = logging.getLogger(f"{__name__}.worker")
+
+    result: dict[str, Any] = {
+        "records": [],
+        "status": "unknown",
+        "errors": [],
+        "conversion_seconds": 0.0,
+        "chunking_seconds": 0.0,
+        "docling_pages": 0,
+    }
+
+    try:
+        converter = get_converter(variant)
+        chunker = get_chunker(
+            max_tokens=job["max_tokens"],
+            tokenizer_model=job["tokenizer_model"],
+        )
+
+        started = time.perf_counter()
+        conversion = converter.convert(pdf_path)
+        result["conversion_seconds"] = round(time.perf_counter() - started, 3)
+
+        status = getattr(conversion, "status", None)
+        result["status"] = str(getattr(status, "value", status) or "unknown")
+        for error in getattr(conversion, "errors", None) or []:
+            result["errors"].append(str(error))
+
+        document = getattr(conversion, "document", None)
+        if document is None:
+            worker_logger.error("[%s] Docling returned no document", correlation_id)
+            return result
+
+        result["docling_pages"] = len(getattr(document, "pages", None) or [])
+
+        started = time.perf_counter()
+        doc_chunks = list(chunker.chunk(dl_doc=document))
+        count_tokens = get_token_counter(job["tokenizer_model"])
+        records = chunk_builder.build_records(
+            doc_chunks,
+            event_id=job["event_id"],
+            tenant_id=job["tenant_id"],
+            correlation_id=correlation_id,
+            document_metadata=job["document_metadata"],
+            count_tokens=count_tokens,
+            chunker=chunker,
+        )
+        result["chunking_seconds"] = round(time.perf_counter() - started, 3)
+        result["records"] = records
+
+        worker_logger.info(
+            "[%s] Converted %s pages in %.2fs, chunked into %d chunks in %.2fs",
+            correlation_id,
+            result["docling_pages"],
+            result["conversion_seconds"],
+            len(records),
+            result["chunking_seconds"],
+        )
+        return result
+
+    except Exception as exc:
+        worker_logger.exception("[%s] Conversion failed", correlation_id)
+        result["status"] = "failure"
+        result["errors"].append(f"{type(exc).__name__}: {exc}")
+        return result
+
+
+# --------------------------------------------------------------------------- #
 
 
 class PDFProcessor:
-    """
-    Optimized PDF processor with intelligent parallel processing and enhanced monitoring
-    """
-    
+    """Orchestrates triage, single-pass conversion, chunking and the coverage gate."""
+
     def __init__(self, settings: Settings):
         self.settings = settings
+        self._executor: ProcessPoolExecutor | None = None
+        self._executor_lock = asyncio.Lock()
+        self._document_semaphore: asyncio.Semaphore | None = None
         self._setup_environment()
-    
-    def _setup_environment(self):
-        """Setup optimal environment for PDF processing"""
-        # Set thread limits to prevent CPU oversubscription
-        torch_threads = self.settings.auto_torch_threads if hasattr(self.settings, 'auto_torch_threads') else max(1, self.settings.torch_num_threads or 2)
+
+    # -- lifecycle ---------------------------------------------------------- #
+
+    def _setup_environment(self) -> None:
+        """
+        Set thread limits for incidental native work.
+
+        Docling's inference parallelism is no longer governed from here: it is set
+        explicitly through ``AcceleratorOptions(num_threads=...)``. Previously
+        ``OMP_NUM_THREADS`` was seeded from ``TORCH_NUM_THREADS``, and Docling read
+        it as a fallback, so a PyTorch knob quietly limited layout and TableFormer
+        inference to 2 threads inside a 4-CPU container.
+        """
+        torch_threads = max(1, self.settings.effective_torch_threads)
         os.environ.setdefault("OMP_NUM_THREADS", str(torch_threads))
         os.environ.setdefault("MKL_NUM_THREADS", str(torch_threads))
         os.environ.setdefault("TOKENIZERS_PARALLELISM", str(self.settings.tokenizers_parallelism).lower())
-        
-        # Set torch threads if available
+
         try:
             import torch
-            # Use auto-detected value or fall back to 2
-            torch_threads = self.settings.auto_torch_threads if hasattr(self.settings, 'auto_torch_threads') else max(1, self.settings.torch_num_threads or 2)
+
             torch.set_num_threads(torch_threads)
         except ImportError:
             pass
-    
-    async def initialize(self):
-        """Initialize processor with cleanup and validation"""
-        try:
-            logger.info("Initializing optimized PDF processor")
-            
-            # Clean up any stale resources
-            await self._cleanup_stale_resources()
-            
-            # Validate dependencies
-            await self._validate_dependencies()
-            
-            logger.info("Optimized PDF processor initialized successfully")
-            
-        except Exception as e:
-            logger.error(f"Failed to initialize optimized PDF processor: {e}")
-            raise
-    
+
+    @property
+    def default_variant(self) -> ConverterVariant:
+        """The variant used for a born-digital document with tables."""
+        return ConverterVariant(
+            do_ocr=False,
+            do_table_structure=True,
+            num_threads=self.settings.effective_docling_threads,
+            document_timeout=float(self.settings.docling_document_timeout),
+            ocr_languages=tuple(self.settings.tesseract_languages),
+        )
+
+    async def initialize(self) -> None:
+        """Validate dependencies and build the warm worker pool."""
+        logger.info("Initializing PDF processor (single-pass, warm converter)")
+        _quiet_transformers()
+        await self._validate_dependencies()
+        await self._ensure_executor()
+        logger.info(
+            "PDF processor ready: docling_threads=%s document_concurrency=%s max_tokens=%s tokenizer=%s",
+            self.settings.effective_docling_threads,
+            self.settings.docling_document_concurrency,
+            self.settings.docling_max_tokens,
+            self.settings.docling_tokenizer_model,
+        )
+
+    async def _ensure_executor(self) -> ProcessPoolExecutor:
+        """
+        Create the warm process pool once.
+
+        Workers are warmed by ``initializer``, so concurrency across documents
+        does not reintroduce the per-document cold start that slicing had.
+        """
+        if self._executor is not None:
+            return self._executor
+
+        async with self._executor_lock:
+            if self._executor is not None:
+                return self._executor
+
+            concurrency = max(1, self.settings.docling_document_concurrency)
+            variant = self.default_variant
+            self._executor = ProcessPoolExecutor(
+                max_workers=concurrency,
+                mp_context=mp.get_context("spawn"),
+                initializer=_worker_initializer,
+                initargs=(
+                    {
+                        "do_ocr": variant.do_ocr,
+                        "do_table_structure": variant.do_table_structure,
+                        "num_threads": variant.num_threads,
+                        "document_timeout": variant.document_timeout,
+                        "ocr_languages": variant.ocr_languages,
+                    },
+                    self.settings.docling_max_tokens,
+                    self.settings.docling_tokenizer_model,
+                ),
+            )
+            self._document_semaphore = asyncio.Semaphore(concurrency)
+            set_worker_utilization(self.settings.service_name, concurrency)
+            logger.info("Docling worker pool started with %d warm worker(s)", concurrency)
+            return self._executor
+
+    async def shutdown(self) -> None:
+        """Tear the worker pool down on service shutdown."""
+        if self._executor is not None:
+            logger.info("Shutting down Docling worker pool")
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            self._executor = None
+
+    async def _recycle_executor(self) -> None:
+        """
+        Replace the worker pool after a hard timeout.
+
+        The abandoned worker is still converting, so it is not waited for; doing so
+        would block the service for exactly as long as the document that already
+        overran. A fresh pool is built lazily on the next document and re-warmed by
+        its initializer.
+        """
+        async with self._executor_lock:
+            stale, self._executor = self._executor, None
+        if stale is not None:
+            logger.warning("Recycling the Docling worker pool after a hard timeout")
+            stale.shutdown(wait=False, cancel_futures=True)
+
+    def _outer_timeout(self, plan: ConversionPlan) -> float:
+        """
+        Hard ceiling for one document, kept above Docling's internal timeout.
+
+        ``docling_processing_timeout`` is honoured only as a floor, because it used
+        to default below ``docling_document_timeout``: the outer guard fired first,
+        so Docling's partial-result path could never run.
+        """
+        grace = 120.0
+        docling_timeout = plan.variant.document_timeout or 0.0
+        return max(float(self.settings.docling_processing_timeout), docling_timeout + grace)
+
+    # -- planning ----------------------------------------------------------- #
+
+    def plan_conversion(self, pdf_content: bytes, context: ProcessingContext) -> ConversionPlan:
+        """
+        Inspect the document with PyMuPDF and decide how Docling should run.
+
+        Both decisions are made per document and both are biased towards doing
+        more work rather than less, because the failure modes are asymmetric: an
+        unnecessary OCR pass costs time, while a skipped one yields no text at all.
+        """
+        detect_tables = self.settings.enable_table_structure_skip
+        triage = triage_pdf_bytes(pdf_content, detect_tables=detect_tables)
+
+        do_ocr = False
+        ocr_reason: str | None = None
+        if self.settings.enable_ocr:
+            do_ocr = True
+            ocr_reason = "ENABLE_OCR forces OCR for all documents"
+        elif self.settings.enable_selective_ocr and should_use_ocr(
+            triage, image_only_ratio_threshold=self.settings.ocr_image_only_ratio_threshold
+        ):
+            do_ocr = True
+            ocr_reason = (
+                f"{triage.image_only_pages}/{triage.page_count} pages are image-only "
+                f"({triage.image_only_ratio:.0%} >= {self.settings.ocr_image_only_ratio_threshold:.0%})"
+            )
+
+        do_tables = True
+        table_skip_reason: str | None = None
+        if detect_tables and not should_detect_tables(triage):
+            do_tables = False
+            table_skip_reason = "no ruled or aligned-column table signal on any page"
+
+        variant = ConverterVariant(
+            do_ocr=do_ocr,
+            do_table_structure=do_tables,
+            num_threads=self.settings.effective_docling_threads,
+            document_timeout=float(self.settings.docling_document_timeout),
+            ocr_languages=tuple(self.settings.tesseract_languages),
+        )
+        plan = ConversionPlan(
+            variant=variant,
+            triage=triage,
+            ocr_reason=ocr_reason,
+            table_skip_reason=table_skip_reason,
+        )
+        context.log_info(
+            f"Conversion plan: {triage.page_count} pages, text coverage "
+            f"{triage.text_coverage:.0%}, ocr={do_ocr}, tables={do_tables}"
+            + (f" ({ocr_reason})" if ocr_reason else "")
+            + (f" ({table_skip_reason})" if table_skip_reason else "")
+        )
+        return plan
+
+    # -- main entry point --------------------------------------------------- #
+
     async def process_pdf(
         self,
         pdf_content: bytes,
-        metadata: Dict[str, Any],
+        metadata: dict[str, Any],
         event_id: str,
-        tenant_id: str
-    ) -> List[Dict[str, Any]]:
+        tenant_id: str,
+    ) -> list[dict[str, Any]]:
         """
-        Process PDF with intelligent optimization and comprehensive monitoring
+        Convert and chunk one PDF.
+
+        Raises ``ExtractionCoverageError`` when the result is not searchable, so
+        the caller can route the document to the DLQ rather than reporting it as
+        successfully ingested.
         """
         context = ProcessingContext(event_id=event_id, tenant_id=tenant_id, metadata=metadata)
-        
-        # Use the global metrics instance to avoid duplication
         from ..monitoring import get_metrics
+
         metrics = get_metrics()
-        
-        # Manual session tracking
-        import time
         session_start = time.time()
-        
+
+        context.log_info(f"Starting PDF processing ({len(pdf_content)} bytes)")
+        update_memory_usage("start")
+
         try:
-            context.log_info(f"Starting optimized PDF processing ({len(pdf_content)} bytes)")
-            
-            # Stage 1: PDF Analysis and Strategy Determination
-            metrics.start_stage("pdf_analysis")
-            strategy = await self._analyze_and_plan(pdf_content, context)
-            analysis_duration = metrics.end_stage("pdf_analysis")
-            
-            context.log_info(f"Processing strategy: {strategy.pages_per_chunk} pages/chunk, "
-                            f"{strategy.worker_count} workers, parallel={strategy.use_parallel}")
-            
-            # Stage 2: PDF Preparation and Chunking
-            metrics.start_stage("pdf_preparation")
-            pdf_chunks = await self._prepare_pdf_chunks(pdf_content, strategy, context)
-            prep_duration = metrics.end_stage("pdf_preparation")
-            
-            # Stage 3: Parallel DocLing Processing
+            metrics.start_stage("pdf_triage")
+            plan = self.plan_conversion(pdf_content, context)
+            triage_duration = metrics.end_stage("pdf_triage")
+            record_docling_stage_duration(tenant_id, "pdf_triage", triage_duration, 1)
+
+            if plan.triage.encrypted:
+                raise ExtractionCoverageError(
+                    "PDF is encrypted and cannot be read",
+                    diagnostics={"reason": "encrypted", **plan.to_dict()},
+                )
+
             metrics.start_stage("docling_processing")
-            raw_chunks = await self._process_chunks_parallel(pdf_chunks, strategy, context)
-            processing_duration = metrics.end_stage("docling_processing")
-            
-            # Stage 4: Post-processing and Optimization
-            metrics.start_stage("post_processing")
-            final_chunks = await self._post_process_chunks(raw_chunks, metadata, context)
-            post_duration = metrics.end_stage("post_processing")
-            
-            # Record comprehensive metrics
-            total_pages = sum(chunk.get("page_count", 0) for chunk in pdf_chunks)
-            total_tokens = sum(chunk.get("token_count", 0) for chunk in final_chunks)
-            
-            metrics.record_processing_results(
-                pages=total_pages,
-                chunks_before=len(raw_chunks),
-                chunks_after=len(final_chunks),
-                workers_used=strategy.worker_count,
-                total_tokens=total_tokens
+            conversion = await self._convert_document(pdf_content, plan, context)
+            docling_duration = metrics.end_stage("docling_processing")
+            record_docling_stage_duration(
+                tenant_id,
+                "docling_processing",
+                docling_duration,
+                self.settings.docling_document_concurrency,
             )
-            
-            context.log_info(f"Processing completed: {total_pages} pages → {len(final_chunks)} chunks "
-                            f"(analysis: {analysis_duration:.2f}s, prep: {prep_duration:.2f}s, "
-                            f"processing: {processing_duration:.2f}s, post: {post_duration:.2f}s)")
-            
-            return final_chunks
-                
-        except Exception as e:
-            context.log_error(f"PDF processing failed: {e}")
-            # Record error metrics
-            if 'metrics' in locals():
-                metrics.requests_total.labels(
-                    tenant_id=tenant_id,
-                    status="error",
-                    processing_mode="optimized"
-                ).inc()
+
+            metrics.start_stage("post_processing")
+            chunks = self._post_process(conversion["records"], metadata, context)
+            post_duration = metrics.end_stage("post_processing")
+            record_docling_stage_duration(tenant_id, "post_processing", post_duration, 1)
+
+            self._enforce_coverage_gate(chunks, plan, conversion, context)
+
+            page_count = plan.triage.page_count or conversion.get("docling_pages", 0)
+            self._record_metrics(
+                metrics=metrics,
+                context=context,
+                chunks=chunks,
+                raw_count=len(conversion["records"]),
+                page_count=page_count,
+                docling_duration=docling_duration,
+            )
+
+            coverage = chunk_builder.summarise_records(chunks)
+            context.log_info(
+                f"Processing completed: {page_count} pages -> {len(chunks)} chunks "
+                f"(triage {triage_duration:.2f}s, docling {docling_duration:.2f}s, "
+                f"post {post_duration:.2f}s); page coverage "
+                f"{coverage.get('page_number_coverage', 0):.0%}, section coverage "
+                f"{coverage.get('section_title_coverage', 0):.0%}"
+            )
+            return chunks
+
+        except ExtractionCoverageError as exc:
+            context.log_error(f"Extraction coverage gate failed: {exc}")
+            metrics.errors_total.labels(
+                tenant_id=tenant_id, error_type="coverage_gate", stage="validation"
+            ).inc()
+            raise
+        except Exception as exc:
+            context.log_error(f"PDF processing failed: {exc}")
+            metrics.requests_total.labels(
+                tenant_id=tenant_id, status="error", processing_mode="single_pass"
+            ).inc()
             raise
         finally:
-            # Cleanup temporary resources
-            if 'pdf_chunks' in locals():
-                await self._cleanup_temp_files([chunk["path"] for chunk in pdf_chunks])
-            
-            # Record session metrics
-            if 'session_start' in locals() and 'metrics' in locals():
-                total_duration = time.time() - session_start
-                metrics.processing_duration.labels(
-                    tenant_id=tenant_id,
-                    processing_mode="optimized",
-                    pdf_size_category="medium"
-                ).observe(total_duration)
-    
-    async def _analyze_and_plan(self, pdf_content: bytes, context: ProcessingContext) -> ChunkingStrategy:
-        """Analyze PDF and determine optimal processing strategy"""
-        try:
-            # Create temporary file for analysis
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-                tmp_file.write(pdf_content)
-                tmp_path = tmp_file.name
-            
-            try:
-                # Quick PDF analysis
-                doc = fitz.open(tmp_path)
-                page_count = doc.page_count
-                file_size_mb = len(pdf_content) / (1024 * 1024)
-                
-                # Sample a few pages to estimate complexity
-                complexity_score = await self._estimate_pdf_complexity(doc)
-                doc.close()
-                
-                context.log_info(f"PDF analysis: {page_count} pages, {file_size_mb:.1f}MB, "
-                                f"complexity: {complexity_score:.2f}")
-                
-                # Determine strategy
-                strategy = ChunkingStrategy.determine_strategy(page_count, file_size_mb, self.settings)
-                
-                # Adjust strategy based on complexity
-                if complexity_score > 1.5:  # Very high complexity - reduce chunk size but keep parallel
-                    strategy.pages_per_chunk = max(15, strategy.pages_per_chunk // 3)
-                    strategy.worker_count = min(strategy.worker_count, 2)  # Limit workers but don't disable
-                    context.log_info("Adjusted strategy for very high-complexity PDF")
-                elif complexity_score > 0.8:  # High complexity - optimize for parallel processing
-                    strategy.pages_per_chunk = max(20, strategy.pages_per_chunk // 2)
-                    # Keep parallel processing enabled but with smaller chunks
-                    context.log_info("Adjusted strategy for high-complexity PDF")
-                
-                return strategy
-                
-            finally:
-                os.unlink(tmp_path)
-                
-        except Exception as e:
-            context.log_error(f"PDF analysis failed: {e}")
-            # Return conservative strategy
-            return ChunkingStrategy(
-                pages_per_chunk=20,
-                max_tokens_per_chunk=1200,
-                overlap_tokens=150,
-                use_parallel=False,
-                worker_count=1
-            )
-    
-    async def _estimate_pdf_complexity(self, doc: fitz.Document) -> float:
-        """Estimate PDF complexity based on content analysis"""
-        try:
-            sample_pages = min(5, doc.page_count)
-            total_score = 0.0
-            
-            for i in range(0, doc.page_count, max(1, doc.page_count // sample_pages)):
-                page = doc[i]
-                
-                # Count different content types
-                text_blocks = len(page.get_text_blocks())
-                images = len(page.get_images())
-                drawings = len(page.get_drawings())
-                
-                # Calculate complexity score (0-1)
-                page_score = min(1.0, (images * 0.3 + drawings * 0.2 + text_blocks * 0.01))
-                total_score += page_score
-            
-            return total_score / sample_pages
-            
-        except Exception:
-            return 0.5  # Default moderate complexity
-    
-    async def _prepare_pdf_chunks(
-        self, 
-        pdf_content: bytes, 
-        strategy: ChunkingStrategy, 
-        context: ProcessingContext
-    ) -> List[Dict[str, Any]]:
-        """Prepare PDF chunks for processing"""
-        
-        # Save main PDF
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-            tmp_file.write(pdf_content)
-            main_pdf_path = tmp_file.name
-        
-        try:
-            doc = fitz.open(main_pdf_path)
-            page_count = doc.page_count
-            
-            if page_count <= strategy.pages_per_chunk:
-                # Small PDF - process as single chunk
-                doc.close()
-                return [{
-                    "path": main_pdf_path,
-                    "page_range": (0, page_count),
-                    "page_count": page_count
-                }]
-            
-            # Large PDF - create optimized chunks
-            chunks = []
-            for i in range(0, page_count, strategy.pages_per_chunk):
-                end_page = min(i + strategy.pages_per_chunk, page_count)
-                
-                # Create chunk PDF
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as chunk_file:
-                    chunk_doc = fitz.open()
-                    for page_num in range(i, end_page):
-                        chunk_doc.insert_pdf(doc, from_page=page_num, to_page=page_num)
-                    chunk_doc.save(chunk_file.name)
-                    chunk_doc.close()
-                    
-                    chunks.append({
-                        "path": chunk_file.name,
-                        "page_range": (i, end_page),
-                        "page_count": end_page - i
-                    })
-            
-            doc.close()
-            context.log_info(f"Created {len(chunks)} PDF chunks for processing")
-            return chunks
-            
-        except Exception as e:
-            context.log_error(f"PDF chunk preparation failed: {e}")
-            # Cleanup on error
-            try:
-                os.unlink(main_pdf_path)
-            except:
-                pass
-            raise
-    
-    async def _process_chunks_parallel(
+            metrics.processing_duration.labels(
+                tenant_id=tenant_id,
+                processing_mode="single_pass",
+                pdf_size_category=_size_category(len(pdf_content)),
+            ).observe(time.time() - session_start)
+            update_memory_usage("complete")
+
+    # -- conversion --------------------------------------------------------- #
+
+    async def _convert_document(
         self,
-        pdf_chunks: List[Dict[str, Any]],
-        strategy: ChunkingStrategy,
-        context: ProcessingContext
-    ) -> List[Tuple[str, int, str, Dict[str, Any], str]]:
-        """Process PDF chunks with intelligent parallelization"""
-        
-        # Prepare worker configuration
-        worker_config = {
-            "max_tokens": strategy.max_tokens_per_chunk,
-            "overlap_tokens": strategy.overlap_tokens,
-            "split_by_title": self.settings.docling_split_by_title,
-            "split_by_page": self.settings.docling_split_by_page,
-            "torch_num_threads": self.settings.torch_num_threads,
-            "min_text_length": self.settings.min_text_length,
+        pdf_content: bytes,
+        plan: ConversionPlan,
+        context: ProcessingContext,
+    ) -> dict[str, Any]:
+        """
+        Run the whole document through Docling in a warm worker process.
+
+        The bytes are staged to a temp file rather than pickled to the worker: a
+        large PDF would otherwise be copied through the pipe, and Docling wants a
+        path anyway.
+        """
+        executor = await self._ensure_executor()
+        semaphore = self._document_semaphore or asyncio.Semaphore(1)
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as handle:
+            handle.write(pdf_content)
+            pdf_path = handle.name
+
+        variant = plan.variant
+        job = {
+            "pdf_path": pdf_path,
+            "event_id": context.event_id,
+            "tenant_id": context.tenant_id,
+            "correlation_id": context.correlation_id,
+            "document_metadata": dict(context.metadata),
+            "max_tokens": self.settings.docling_max_tokens,
+            "tokenizer_model": self.settings.docling_tokenizer_model,
+            "variant": {
+                "do_ocr": variant.do_ocr,
+                "do_table_structure": variant.do_table_structure,
+                "num_threads": variant.num_threads,
+                "document_timeout": variant.document_timeout,
+                "ocr_languages": variant.ocr_languages,
+            },
         }
-        
-        # Prepare worker arguments
-        worker_args = [
-            (chunk["path"], context.event_id, worker_config, context.correlation_id)
-            for chunk in pdf_chunks
-        ]
-        
-        all_chunks = []
-        
-        if strategy.use_parallel and len(pdf_chunks) > 1:
-            context.log_info(f"Starting parallel processing with {strategy.worker_count} workers")
-            
-            try:
-                # Use process pool for CPU-intensive DocLing processing with improved error handling
-                executor = ProcessPoolExecutor(
-                    max_workers=strategy.worker_count,
-                    mp_context=mp.get_context('spawn')  # Use spawn for better isolation
+
+        # Outer guard, deliberately looser than Docling's own document_timeout so
+        # that Docling wins the race and returns PARTIAL_SUCCESS with whatever it
+        # finished. If this one fired first the future would be abandoned while its
+        # worker process kept running, and the partial result would be lost.
+        outer_timeout = self._outer_timeout(plan)
+
+        try:
+            async with semaphore:
+                loop = asyncio.get_running_loop()
+                # run_in_executor is what keeps the Kafka heartbeat loop alive:
+                # the previous code called the blocking converter directly inside
+                # an async def, so nothing else on the loop ran for the duration
+                # of the document.
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(executor, _convert_and_chunk, job),
+                    timeout=outer_timeout,
                 )
-                
-                # Store executor reference for graceful shutdown
-                if hasattr(context, 'worker_instance'):
-                    context.worker_instance._current_executor = executor
-                
-                try:
-                    # Submit all tasks
-                    future_to_args = {
-                        executor.submit(OptimizedDoclingWorker.process_chunk, args): args 
-                        for args in worker_args
-                    }
-                    
-                    # Collect results with timeout and better error handling
-                    timeout = self.settings.docling_processing_timeout
-                    completed = 0
-                    failed_chunks = []
-                    
-                    for future in as_completed(future_to_args, timeout=timeout):
-                        try:
-                            # Increased timeout per chunk to handle large documents
-                            result = future.result(timeout=600)  # 10 minute per chunk timeout
-                            all_chunks.extend(result)
-                            completed += 1
-                            context.log_info(f"Completed chunk {completed}/{len(pdf_chunks)}")
-                            
-                        except concurrent.futures.TimeoutError:
-                            failed_args = future_to_args[future]
-                            context.log_error(f"Chunk processing timed out after 10 minutes")
-                            failed_chunks.append(failed_args)
-                            completed += 1
-                            
-                        except concurrent.futures.process.BrokenProcessPool as e:
-                            failed_args = future_to_args[future]
-                            context.log_error(f"Process pool broken for chunk: {e}")
-                            failed_chunks.append(failed_args)
-                            completed += 1
-                            
-                        except Exception as e:
-                            failed_args = future_to_args[future]
-                            context.log_error(f"Parallel processing failed for chunk: {e}")
-                            failed_chunks.append(failed_args)
-                            completed += 1
-                    
-                    # Process failed chunks sequentially as fallback
-                    if failed_chunks:
-                        context.log_info(f"Processing {len(failed_chunks)} failed chunks sequentially")
-                        for i, failed_args in enumerate(failed_chunks):
-                            try:
-                                result = OptimizedDoclingWorker.process_chunk(failed_args)
-                                all_chunks.extend(result)
-                                context.log_info(f"Fallback processing succeeded for chunk {i + 1}/{len(failed_chunks)}")
-                            except Exception as e2:
-                                context.log_error(f"Fallback processing also failed: {e2}")
-                
-                finally:
-                    # Ensure executor is properly shut down
-                    executor.shutdown(wait=True, cancel_futures=False)
-                    
-                    # Clear executor reference
-                    if hasattr(context, 'worker_instance'):
-                        context.worker_instance._current_executor = None
-                            
-            except Exception as e:
-                context.log_error(f"Parallel processing failed: {e}")
-                # Fall back to sequential processing
-                context.log_info("Falling back to sequential processing")
-                for i, args in enumerate(worker_args):
-                    try:
-                        result = OptimizedDoclingWorker.process_chunk(args)
-                        all_chunks.extend(result)
-                        context.log_info(f"Sequential processing chunk {i+1}/{len(worker_args)}")
-                    except Exception as e2:
-                        context.log_error(f"Sequential processing failed for chunk {i+1}: {e2}")
-        else:
-            # Sequential processing
-            context.log_info("Using sequential processing")
-            for i, args in enumerate(worker_args):
-                try:
-                    result = OptimizedDoclingWorker.process_chunk(args)
-                    all_chunks.extend(result)
-                    context.log_info(f"Processed chunk {i+1}/{len(worker_args)}")
-                except Exception as e:
-                    context.log_error(f"Sequential processing failed for chunk {i+1}: {e}")
-        
-        context.log_info(f"DocLing processing completed: {len(all_chunks)} raw chunks")
-        return all_chunks
-    
-    async def _post_process_chunks(
-        self,
-        raw_chunks: List[Tuple[str, int, str, Dict[str, Any], str]],
-        metadata: Dict[str, Any],
-        context: ProcessingContext
-    ) -> List[Dict[str, Any]]:
-        """Post-process chunks with deduplication and quality filtering"""
-        
-        processed_chunks = []
-        seen_hashes = set()
-        
-        for chunk_id, sub_index, text, chunk_meta, pdf_path in raw_chunks:
-            if not text or len(text.strip()) < self.settings.min_text_length:
-                continue
-            
-            # Enhanced deduplication
-            if self.settings.enable_chunk_deduplication:
-                content_hash = hashlib.sha256(text.strip().lower().encode()).hexdigest()[:16]
-                if content_hash in seen_hashes:
-                    continue
-                seen_hashes.add(content_hash)
-            
-            # Build final chunk
-            final_chunk_id = chunk_id if sub_index == 0 else f"{chunk_id}_{sub_index}"
-            
-            chunk = {
-                "chunk_id": final_chunk_id,
-                "text": text,
-                "chunk_type": chunk_meta.get("chunk_type", "section"),
-                "section_title": chunk_meta.get("section_title"),
-                "heading_level": chunk_meta.get("heading_level"),
-                "page_number": chunk_meta.get("page_number"),
-                "token_count": chunk_meta.get("token_count", 0),
-                "metadata": {**metadata, **chunk_meta},
-                "event_id": context.event_id,
-                "tenant_id": context.tenant_id,
-                "processing_timestamp": datetime.now(timezone.utc).isoformat(),
-                "correlation_id": context.correlation_id,
-            }
-            
-            # Add summary if enabled
-            if self.settings.enable_async_summary_generation:
-                chunk["summary"] = await self._generate_chunk_summary(text)
-            
-            processed_chunks.append(chunk)
-        
-        context.log_info(f"Post-processing: {len(raw_chunks)} → {len(processed_chunks)} chunks "
-                        f"(deduplication: {len(raw_chunks) - len(processed_chunks)} removed)")
-        
-        return processed_chunks
-    
-    async def _generate_chunk_summary(self, text: str) -> str:
-        """Generate intelligent extractive summary"""
-        import re
-        
-        # Split into sentences
-        sentences = re.split(r'[.!?]+', text)
-        sentences = [s.strip() for s in sentences if s.strip()]
-        
-        if len(sentences) <= 2:
-            return text[:200] + "..." if len(text) > 200 else text
-        
-        # Extract key sentences (first, last, and longest)
-        summary_sentences = [sentences[0]]
-        
-        if len(sentences) > 2:
-            # Add longest sentence (likely most informative)
-            longest = max(sentences[1:-1], key=len, default="")
-            if longest and longest not in summary_sentences:
-                summary_sentences.append(longest)
-        
-        if len(sentences) > 1 and sentences[-1] not in summary_sentences:
-            summary_sentences.append(sentences[-1])
-        
-        summary = ". ".join(summary_sentences)
-        return summary[:400] + "..." if len(summary) > 400 else summary
-    
-    async def _cleanup_temp_files(self, file_paths: List[str]):
-        """Clean up temporary files"""
-        for file_path in file_paths:
+        except TimeoutError as exc:
+            # A worker that blew past Docling's own timeout is not in a state we
+            # can reason about, so the pool is replaced rather than reused.
+            await self._recycle_executor()
+            raise ExtractionCoverageError(
+                f"Docling exceeded the {outer_timeout:.0f}s hard processing timeout",
+                diagnostics={"reason": "timeout", "outer_timeout": outer_timeout, **plan.to_dict()},
+            ) from exc
+        finally:
             try:
-                if os.path.exists(file_path):
-                    os.unlink(file_path)
-            except Exception as e:
-                logger.warning(f"Failed to cleanup temp file {file_path}: {e}")
-    
-    async def _cleanup_stale_resources(self):
-        """Clean up stale resources and lock files"""
-        try:
-            # Clean up EasyOCR lock files
-            lock_files = ["/tmp/easyocr_init.lock"]
-            for lock_file in lock_files:
-                if os.path.exists(lock_file):
-                    try:
-                        os.unlink(lock_file)
-                        logger.info(f"Removed stale lock file: {lock_file}")
-                    except Exception as e:
-                        logger.warning(f"Failed to remove lock file {lock_file}: {e}")
-            
-            # Clean up temporary model files
-            import glob
-            temp_patterns = [
-                "/tmp/easyocr_models/*.tmp",
-                "/tmp/easyocr_models/temp.zip*",
-                "/tmp/*.pdf.tmp"
+                os.unlink(pdf_path)
+            except OSError as exc:
+                context.log_warning(f"Failed to remove temp file {pdf_path}: {exc}")
+
+        if result["errors"]:
+            context.log_warning(f"Docling reported {len(result['errors'])} error(s): {result['errors'][:3]}")
+        if result["status"] == "failure":
+            raise ExtractionCoverageError(
+                f"Docling conversion failed: {'; '.join(result['errors'][:3]) or 'no detail reported'}",
+                diagnostics={"reason": "conversion_failure", **plan.to_dict()},
+            )
+        return result
+
+    # -- post-processing ---------------------------------------------------- #
+
+    def _post_process(
+        self,
+        records: list[dict[str, Any]],
+        metadata: dict[str, Any],
+        context: ProcessingContext,
+    ) -> list[dict[str, Any]]:
+        """Merge short fragments, add overlap, deduplicate, optionally summarise."""
+        if not records:
+            return []
+
+        count_tokens = get_token_counter(self.settings.docling_tokenizer_model)
+        before = len(records)
+
+        if self.settings.preserve_high_signal_short_chunks:
+            records, short_stats = chunk_builder.merge_short_chunks(
+                records,
+                min_text_length=self.settings.min_text_length,
+                count_tokens=count_tokens,
+            )
+            if any(short_stats.values()):
+                context.log_info(
+                    f"Short-chunk handling: {short_stats['preserved_high_signal']} preserved as "
+                    f"high-signal, {short_stats['merged']} merged into neighbours, "
+                    f"{short_stats['dropped_empty']} empty dropped"
+                )
+        else:
+            records = [
+                record
+                for record in records
+                if len((record.get("text_raw") or "").strip()) >= self.settings.min_text_length
             ]
-            
-            for pattern in temp_patterns:
-                for temp_file in glob.glob(pattern):
-                    try:
-                        os.unlink(temp_file)
-                        logger.debug(f"Cleaned up temp file: {temp_file}")
-                    except Exception:
-                        pass
-                        
-        except Exception as e:
-            logger.warning(f"Cleanup failed: {e}")
-    
-    async def _validate_dependencies(self):
-        """Validate that all required dependencies are available"""
+
+        overlapped = chunk_builder.apply_overlap(
+            records,
+            overlap_tokens=self.settings.docling_overlap_tokens,
+            count_tokens=count_tokens,
+        )
+        if overlapped:
+            context.log_info(
+                f"Applied {self.settings.docling_overlap_tokens}-token overlap to "
+                f"{overlapped}/{len(records)} chunks"
+            )
+
+        if self.settings.enable_chunk_deduplication:
+            records = self._deduplicate(records, context)
+
+        if self.settings.enable_async_summary_generation:
+            for record in records:
+                record["summary"] = _extractive_summary(record.get("text_raw") or record["text"])
+
+        # Keep the document-level metadata on every chunk, without letting it
+        # shadow the structural fields resolved from dl_meta.
+        for record in records:
+            merged = {**metadata, **record["metadata"]}
+            record["metadata"] = merged
+
+        record_deduplication_metrics(context.tenant_id, before, len(records))
+        return records
+
+    def _deduplicate(
+        self, records: list[dict[str, Any]], context: ProcessingContext
+    ) -> list[dict[str, Any]]:
+        """
+        Drop exact duplicate bodies.
+
+        Hashing ``text_raw`` rather than ``text`` matters now that overlap and a
+        contextual prefix are applied: those make otherwise-identical bodies look
+        distinct, which would defeat deduplication entirely.
+        """
+        seen: set[str] = set()
+        unique: list[dict[str, Any]] = []
+        for record in records:
+            body = (record.get("text_raw") or record.get("text") or "").strip().lower()
+            digest = hashlib.sha256(body.encode()).hexdigest()[:16]
+            if digest in seen:
+                continue
+            seen.add(digest)
+            unique.append(record)
+
+        removed = len(records) - len(unique)
+        if removed:
+            context.log_info(f"Deduplication removed {removed} chunk(s)")
+        return unique
+
+    # -- coverage gate ------------------------------------------------------ #
+
+    def _enforce_coverage_gate(
+        self,
+        chunks: list[dict[str, Any]],
+        plan: ConversionPlan,
+        conversion: dict[str, Any],
+        context: ProcessingContext,
+    ) -> None:
+        """
+        Fail loudly when a document did not really get ingested.
+
+        Previously every exception was swallowed and an empty chunk list returned;
+        the caller logged it and still marked the event ``CHUNKING_COMPLETED``. A
+        document could be reported as ingested while being completely
+        unsearchable, which for a knowledge base is the worst available failure
+        mode: nobody finds out until someone cannot find an answer they know exists.
+        """
+        page_count = plan.triage.page_count or conversion.get("docling_pages", 0)
+        diagnostics = {
+            "chunks": len(chunks),
+            "docling_status": conversion.get("status"),
+            "docling_errors": conversion.get("errors", [])[:5],
+            **plan.to_dict(),
+        }
+
+        if not chunks:
+            raise ExtractionCoverageError(
+                "No chunks were produced; the document is not searchable"
+                + (
+                    " (pages appear to be image-only; OCR may be required)"
+                    if plan.triage.image_only_pages
+                    else ""
+                ),
+                diagnostics={"reason": "zero_chunks", **diagnostics},
+            )
+
+        # Page attribution: how much of the document ended up represented. Judged
+        # against the pages that actually had a text layer, so a legitimately
+        # image-only document is not penalised twice.
+        attributable = plan.triage.pages_with_text if not plan.variant.do_ocr else page_count
+        pages_seen = {c["page_number"] for c in chunks if c.get("page_number") is not None}
+        if attributable > 0:
+            ratio = len(pages_seen) / attributable
+            diagnostics["page_attribution_ratio"] = round(ratio, 4)
+            if ratio < self.settings.min_page_attribution_ratio:
+                raise ExtractionCoverageError(
+                    f"Only {len(pages_seen)}/{attributable} extractable pages produced chunks "
+                    f"({ratio:.0%} < {self.settings.min_page_attribution_ratio:.0%})",
+                    diagnostics={"reason": "under_extracted", **diagnostics},
+                )
+
+        # A document with no text layer at all, that OCR did not rescue.
+        if page_count and plan.triage.text_coverage < self.settings.min_text_coverage_ratio:
+            if not plan.variant.do_ocr:
+                raise ExtractionCoverageError(
+                    f"Only {plan.triage.text_coverage:.0%} of pages have a text layer "
+                    f"(< {self.settings.min_text_coverage_ratio:.0%}) and OCR did not run",
+                    diagnostics={"reason": "no_text_layer", **diagnostics},
+                )
+            context.log_warning(
+                f"Low source text coverage ({plan.triage.text_coverage:.0%}) but OCR ran; "
+                f"produced {len(chunks)} chunks"
+            )
+
+        if conversion.get("status") == "partial_success":
+            context.log_warning(
+                "Docling reported partial success; the document may be incompletely extracted"
+            )
+
+    # -- metrics ------------------------------------------------------------ #
+
+    def _record_metrics(
+        self,
+        *,
+        metrics: Any,
+        context: ProcessingContext,
+        chunks: list[dict[str, Any]],
+        raw_count: int,
+        page_count: int,
+        docling_duration: float,
+    ) -> None:
+        total_tokens = sum(chunk.get("token_count", 0) for chunk in chunks)
+        metrics.record_processing_results(
+            pages=page_count,
+            chunks_before=raw_count,
+            chunks_after=len(chunks),
+            workers_used=self.settings.docling_document_concurrency,
+            total_tokens=total_tokens,
+        )
+        if docling_duration > 0:
+            record_processing_speed(context.tenant_id, page_count, docling_duration, "single_pass")
+            record_chunk_generation_speed(context.tenant_id, len(chunks), docling_duration)
+        record_token_processing_rate(context.tenant_id, total_tokens, docling_duration)
+
+        for chunk in chunks:
+            metrics.chunk_size_distribution.labels(
+                tenant_id=context.tenant_id,
+                chunk_type=chunk.get("chunk_type", "text"),
+            ).observe(chunk.get("token_count", 0))
+
+    # -- validation --------------------------------------------------------- #
+
+    async def _validate_dependencies(self) -> None:
+        """Fail fast at startup rather than on the first document."""
         try:
-            # Test DocLing import
-            from langchain_docling import DoclingLoader
-            from docling.chunking import HybridChunker
-            
-            # Test tokenizer
-            from transformers import AutoTokenizer
-            tokenizer = AutoTokenizer.from_pretrained("BAAI/bge-base-en-v1.5")
-            
-            # Test PyMuPDF
-            import fitz
-            
+            import fitz  # noqa: F401
+            from docling.chunking import HybridChunker  # noqa: F401
+            from docling.document_converter import DocumentConverter  # noqa: F401
+
+            get_token_counter(self.settings.docling_tokenizer_model)("dependency probe")
             logger.info("All dependencies validated successfully")
-            
-        except Exception as e:
-            logger.error(f"Dependency validation failed: {e}")
+        except Exception as exc:
+            logger.error(f"Dependency validation failed: {exc}")
             raise
+
+        self._validate_ocr_availability()
+
+    def _validate_ocr_availability(self) -> None:
+        """
+        Check the Tesseract CLI at startup when selective OCR is enabled.
+
+        A missing binary must not be discovered on the first scanned document: at
+        that point the failure is one document deep in a bulk upload, and the
+        obvious reading of the error is "this PDF is bad" rather than "the image
+        is missing a package".
+        """
+        if not self.settings.enable_selective_ocr:
+            logger.info("Selective OCR disabled; scanned documents will fail the coverage gate")
+            return
+
+        binary = shutil.which("tesseract")
+        if binary:
+            logger.info("Selective OCR enabled using tesseract at %s", binary)
+            return
+
+        raise RuntimeError(
+            "PDF_ENABLE_SELECTIVE_OCR is enabled but the 'tesseract' binary was not found "
+            "on PATH. Install the tesseract-ocr package in the image, or set "
+            "PDF_ENABLE_SELECTIVE_OCR=false to accept that scanned documents will be "
+            "rejected by the coverage gate instead of silently ingested as empty."
+        )
+
+
+def _size_category(byte_length: int) -> str:
+    megabytes = byte_length / (1024 * 1024)
+    if megabytes < 1:
+        return "small"
+    if megabytes < 10:
+        return "medium"
+    if megabytes < 50:
+        return "large"
+    return "xlarge"
+
+
+def _extractive_summary(text: str, *, max_length: int = 400) -> str:
+    """Cheap extractive summary: first sentence, longest middle sentence, last."""
+    sentences = [s.strip() for s in re.split(r"[.!?]+", text) if s.strip()]
+    if len(sentences) <= 2:
+        return text[:200] + "..." if len(text) > 200 else text
+
+    picked = [sentences[0]]
+    longest = max(sentences[1:-1], key=len, default="")
+    if longest and longest not in picked:
+        picked.append(longest)
+    if sentences[-1] not in picked:
+        picked.append(sentences[-1])
+
+    summary = ". ".join(picked)
+    return summary[:max_length] + "..." if len(summary) > max_length else summary

@@ -1,0 +1,95 @@
+[project]
+name = "novus"
+version = "0.1.0"
+description = "Novus enterprise knowledge retrieval platform"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.0",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.16.0",
+    "mypy>=2.3.0",
+    "bandit>=1.9.0",
+    "pip-audit>=2.10.0",
+    "httpx>=0.28.1",
+    "fastapi>=0.141.0",
+    "python-jose[cryptography]>=3.5.0",
+    "pydantic>=2.13.0",
+    "pydantic-settings>=2.14.0",
+    "redis>=8.1.0",
+    "kafka-python>=3.0.9",
+    "bcrypt>=5.0.0",
+    "ragas>=0.4.0",
+    "datasets>=5.0.0",
+    "testcontainers>=4.15.0",
+    "python-arango>=8.3.0",
+    "weaviate-client>=4.22.0",
+    # Read by the pdf-processing settings module for memory-aware concurrency, so
+    # its absence would make those settings untestable.
+    "psutil>=7.0.0",
+    # Services define their metrics at import time, so the modules under test do
+    # not load without it.
+    "prometheus-client>=0.26.0",
+    # Core only: the instrumentors are deliberately absent so the tracing
+    # degradation tests exercise the missing-instrumentor path.
+    "opentelemetry-api>=1.44.0",
+    "opentelemetry-sdk>=1.44.0",
+    "opentelemetry-exporter-otlp>=1.44.0",
+]
+
+[tool.uv.workspace]
+members = [
+    "services/shared",
+    "services/api-gateway",
+    "services/query-service",
+    "services/embedding-service",
+    "services/pdf-processing-service",
+    "services/weaviate-manager",
+    "services/arangodb-updater",
+    "services/memory-service",
+    "services/upload-service",
+    "services/collection-registry",
+    "services/llm-service",
+    "services/knowledge-compiler",
+    "services/knowledge-validator",
+    "services/knowledge-freshness",
+]
+
+[tool.mypy]
+python_version = "3.12"
+warn_unused_configs = true
+ignore_missing_imports = true
+# Legacy code is largely untyped. The gate covers newly written modules so it
+# blocks regressions without demanding a repo-wide typing retrofit first.
+check_untyped_defs = false
+disallow_untyped_defs = false
+exclude = "(^|/)(__pycache__|\\.venv|node_modules|novus-chatbot)/"
+
+# Legacy query-service utilities predating the 2026 rework. They use
+# try/except import fallbacks that legitimately rebind names. Remove this
+# override once those modules are typed.
+[[tool.mypy.overrides]]
+module = ["app.utils.*"]
+ignore_errors = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+# Required from pytest-asyncio 1.0 onward; without it every async test emits a
+# deprecation warning about the unset default loop scope.
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = [
+    "services/shared",
+    "services/api-gateway",
+    "services/knowledge-compiler/app/services",
+    "services/knowledge-freshness/app/services",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+markers = [
+    "integration: tests exercising cross-service contracts with mocked infra",
+    "testcontainers: tests requiring Docker; skipped when unavailable",
+]

@@ -1,0 +1,33 @@
+target-version = "py311"
+line-length = 100
+exclude = [
+    ".git",
+    ".venv",
+    "node_modules",
+    "novus-chatbot",
+    "**/__pycache__",
+]
+
+[lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "RUF",
+]
+ignore = [
+    "E501",
+    "B008",
+]
+
+[lint.per-file-ignores]
+"tests/**" = ["S101"]
+"evals/**" = ["S101"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false

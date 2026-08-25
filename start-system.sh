@@ -107,7 +107,6 @@ ${CYAN}Services Started:${NC}
     - MinIO (Object Storage)
     - Weaviate (Vector DB)
     - ArangoDB (Graph DB)
-    - OpenSearch (Search Engine)
   
   Core Services:
     - API Gateway (Port 8000)
@@ -208,20 +207,50 @@ check_environment_file() {
         fi
     else
         print_success ".env file found"
-        
-        # Check for critical environment variables
-        if [ "$DEV_MODE" = true ]; then
-            print_substep "Checking critical environment variables..."
-            
-            # Check JWT_SECRET
-            if ! grep -q "^JWT_SECRET=" "$ENV_FILE" || grep -q "^JWT_SECRET=$" "$ENV_FILE"; then
-                print_warning "JWT_SECRET not set in .env"
+
+        # docker-compose has no fallback defaults for these, so a missing value
+        # surfaces as an opaque interpolation error mid-startup. Fail early instead.
+        print_substep "Checking required environment variables..."
+
+        local required_vars=(
+            JWT_SECRET
+            MONGO_URI
+            MONGO_INITDB_ROOT_USERNAME
+            MONGO_INITDB_ROOT_PASSWORD
+            ARANGO_PASSWORD
+            ARANGO_ROOT_PASSWORD
+            MINIO_ROOT_USER
+            MINIO_ROOT_PASSWORD
+            WEAVIATE_API_KEY
+            GRAFANA_ADMIN_PASSWORD
+            LITELLM_MASTER_KEY
+        )
+
+        local missing_vars=()
+        for var in "${required_vars[@]}"; do
+            if ! grep -qE "^${var}=.+" "$ENV_FILE"; then
+                missing_vars+=("$var")
             fi
-            
-            # Check OPENAI_API_KEY
-            if ! grep -q "^OPENAI_API_KEY=" "$ENV_FILE" || grep -q "^OPENAI_API_KEY=$" "$ENV_FILE"; then
-                print_warning "OPENAI_API_KEY not set in .env (embeddings may fail)"
-            fi
+        done
+
+        if [ ${#missing_vars[@]} -gt 0 ]; then
+            print_error "Missing or empty required variables in .env: ${missing_vars[*]}"
+            print_info "See the PLATFORM SECURITY section of env.example for the full list."
+            print_info "Generate a value with: python3 -c \"import secrets; print(secrets.token_urlsafe(32))\""
+            exit 1
+        fi
+
+        print_success "Required environment variables present"
+
+        if ! grep -q "^OPENAI_API_KEY=." "$ENV_FILE"; then
+            print_warning "OPENAI_API_KEY not set in .env (embeddings may fail)"
+        fi
+
+        # api-gateway raises at startup when CORS runs with credentials and "*".
+        if grep -qE '^CORS_ORIGINS=.*"\*"' "$ENV_FILE"; then
+            print_error "CORS_ORIGINS contains '*', which api-gateway rejects when credentials are enabled"
+            print_info "Set explicit origins, e.g. CORS_ORIGINS=[\"http://localhost:4200\"]"
+            exit 1
         fi
     fi
 }
@@ -251,9 +280,42 @@ clean_system() {
     print_success "System cleaned"
 }
 
+# Shared base image for every service that needs torch. It installs the CPU-only
+# wheel from the PyTorch CPU index, so the five AI images share one ~430MB torch layer
+# instead of each pulling the default CUDA wheel and its ~3.6GB of nvidia/ and triton/
+# payload. Nothing in this platform uses a GPU.
+#
+# It has to be built here rather than by compose: compose has no notion of an image
+# that is only ever a FROM target, so `docker compose build` would fail on a clean
+# machine with "pull access denied for novus-python-ai-base".
+AI_BASE_IMAGE="novus-python-ai-base:1.0"
+
+build_ai_base_image() {
+    print_step "Building shared AI base image (${AI_BASE_IMAGE})..."
+    print_substep "CPU-only torch, shared by the embedding, query, upload, PDF and warmer images"
+
+    local build_args=(
+        --file "${SCRIPT_DIR}/services/base/Dockerfile.ai"
+        --tag "${AI_BASE_IMAGE}"
+    )
+    if [ "$DEV_MODE" = true ]; then
+        build_args+=(--progress=plain)
+    fi
+
+    if ! docker build "${build_args[@]}" "${SCRIPT_DIR}"; then
+        print_error "Failed to build ${AI_BASE_IMAGE}"
+        print_substep "Every AI service FROMs this image, so no service build can succeed without it."
+        exit 1
+    fi
+    print_success "Base image ${AI_BASE_IMAGE} ready"
+}
+
 build_images() {
     print_header "BUILDING DOCKER IMAGES"
-    
+
+    # Must precede the compose build: the AI service Dockerfiles FROM this image.
+    build_ai_base_image
+
     print_step "Building all service images..."
     print_substep "This may take 10-20 minutes on first run..."
     
@@ -278,7 +340,6 @@ start_infrastructure() {
         "minio"
         "weaviate"
         "arangodb"
-        "opensearch"
     )
     
     for service in "${infrastructure_services[@]}"; do
@@ -332,6 +393,54 @@ start_infrastructure() {
     fi
     
     print_success "Infrastructure services started"
+}
+
+# Populate the shared model cache volume before any AI service starts.
+#
+# compose already gates upload/embedding/query/pdf on this with
+# `service_completed_successfully`, so this stage is not strictly required for
+# correctness. It exists for visibility: on a cold volume the downloads take several
+# minutes, and without its own stage that time looks like upload-service hanging with
+# no explanation.
+warm_model_cache() {
+    print_header "WARMING MODEL CACHE"
+
+    # Three warmers rather than one because the model stacks cannot share a single
+    # environment; each runs inside the service image that consumes its artifacts.
+    # See the block comment above model-warmer-docling in docker-compose.yaml.
+    local warmers=(
+        "model-warmer-docling"
+        "model-warmer-embeddings"
+        "model-warmer-spacy"
+    )
+
+    print_step "Downloading and verifying model artifacts..."
+    print_substep "First run only; several minutes. Cached on the novus model_cache volume afterwards."
+
+    for warmer in "${warmers[@]}"; do
+        print_step "Running ${warmer}..."
+
+        # Attached, so download progress is visible. --no-deps because a warmer needs
+        # nothing but the volume, and resolving its image's service dependencies here
+        # would invert the ordering this function exists to enforce.
+        $COMPOSE_CMD up --no-deps "$warmer"
+
+        local exit_code
+        exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$warmer" 2>/dev/null || echo "unknown")"
+
+        if [ "$exit_code" != "0" ]; then
+            print_error "${warmer} failed (exit code: ${exit_code})"
+            print_substep "Services depending on it are gated and will not start."
+            print_substep "Logs: ${COMPOSE_CMD} logs ${warmer}"
+            print_substep "A CERTIFICATE_VERIFY_FAILED means this network re-signs TLS; see certs/README.md."
+            print_substep "To skip a model this deployment does not use, set its WARM_* variable to false."
+            exit 1
+        fi
+
+        print_substep "${warmer} completed"
+    done
+
+    print_success "Model cache ready"
 }
 
 start_core_services() {
@@ -475,7 +584,6 @@ show_access_info() {
     echo -e "  ${GREEN}•${NC} MongoDB:              mongodb://localhost:27017"
     echo -e "      Username: novus"
     echo -e "      Password: novus"
-    echo -e "  ${GREEN}•${NC} OpenSearch:           http://localhost:9200"
     echo ""
     
     echo -e "${CYAN}Storage:${NC}"
@@ -603,6 +711,9 @@ EOF
     fi
     
     start_infrastructure
+    # Must precede start_core_services: upload, pdf-processing, embedding and query all
+    # gate on this completing, and their weights come off the volume it populates.
+    warm_model_cache
     start_core_services
     start_monitoring
     start_chat_ui

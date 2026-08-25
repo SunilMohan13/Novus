@@ -21,7 +21,7 @@ graph TB
     subgraph "Database Layer"
         WV[Weaviate<br/>Vector Database]
         AR[ArangoDB<br/>Graph Database]
-        OS[OpenSearch<br/>Full-Text Search]
+        BM[Weaviate BM25<br/>Full-Text Search]
     end
     
     subgraph "AI/ML Layer"
@@ -48,7 +48,7 @@ graph TB
     
     GA --> WV
     GA --> AR
-    GA --> OS
+    GA --> BM
     
     CA --> LLM
     SR --> EMB

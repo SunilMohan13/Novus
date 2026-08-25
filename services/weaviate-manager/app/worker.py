@@ -10,6 +10,7 @@ import json
 import logging
 import signal
 import sys
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -19,19 +20,26 @@ from prometheus_client import Counter, Histogram, Gauge
 # Import shared utilities for status tracking
 try:
     # Try importing as installed package (Docker/production)
-    from novus_shared import ProcessingStage, get_status_tracker
+    from novus_shared import ProcessingStage, get_status_tracker, publish_to_dlq
 except ImportError:
     # Fallback to relative import for development
     import os
     import sys
     sys.path.append(os.path.join(os.path.dirname(__file__), '../../shared'))
     from status_tracker import ProcessingStage, StatusTracker, StatusUpdate, ProcessingStatus
+    from kafka_dlq import publish_to_dlq
     
     async def get_status_tracker(service_name: str = "unknown") -> StatusTracker:
         """Get or create a status tracker instance"""
         tracker = StatusTracker()
         await tracker.initialize()
         return tracker
+
+try:
+    from novus_shared import setup_otel, get_tracer
+except ImportError:
+    setup_otel = None  # type: ignore
+    get_tracer = None  # type: ignore
 
 from .config import get_settings
 from .monitoring import (
@@ -98,6 +106,9 @@ class WeaviateWorker:
             Exception: If initialization of any component fails.
         """
         try:
+            if setup_otel is not None:
+                setup_otel(self.settings.service_name)
+            
             # Initialize services
             await self.weaviate_manager.initialize()
             await self.collection_resolver.initialize()
@@ -197,14 +208,33 @@ class WeaviateWorker:
         finally:
             await self.shutdown()
 
+    def _consume_span(self, topic: str):
+        """
+        Return a tracing span context for one consumed Kafka message.
+        
+        Falls back to a no-op context when OpenTelemetry is unavailable.
+        """
+        tracer = get_tracer(__name__) if get_tracer is not None else None
+        if tracer is None:
+            return nullcontext()
+        return tracer.start_as_current_span(
+            f"consume.{topic}",
+            attributes={
+                "messaging.system": "kafka",
+                "messaging.destination": topic,
+                "messaging.kafka.consumer.group": self.settings.kafka_consumer_group,
+            },
+        )
+
     async def _process_message_batch(self, message_batch: Dict[Any, List[Any]]) -> None:
         """Process a batch of Kafka messages."""
         for topic_partition, messages in message_batch.items():
             for message in messages:
                 try:
-                    with KAFKA_MESSAGE_PROCESSING_TIME.labels(
-                        message_type="embedding_batch"
-                    ).time():
+                    with self._consume_span(topic_partition.topic), \
+                            KAFKA_MESSAGE_PROCESSING_TIME.labels(
+                                message_type="embedding_batch"
+                            ).time():
                         await self.process_embedding_batch(message.value)
                     
                     KAFKA_MESSAGES_PROCESSED.labels(
@@ -217,6 +247,18 @@ class WeaviateWorker:
                     
                 except Exception as e:
                     logger.error(f"Error processing message: {e}")
+                    if self.producer:
+                        try:
+                            publish_to_dlq(
+                                self.producer,
+                                source_topic=topic_partition.topic,
+                                message=message,
+                                error=e,
+                                service_name=self.settings.service_name,
+                            )
+                            self.producer.flush()
+                        except Exception as dlq_err:
+                            logger.error(f"Failed to publish to DLQ: {dlq_err}")
                     KAFKA_MESSAGES_PROCESSED.labels(
                         status="error",
                         topic=topic_partition.topic
@@ -334,6 +376,7 @@ class WeaviateWorker:
         content_type_groups = self._group_chunks_by_content_type(embedded_chunks)
         
         total_indexed = 0
+        failures = []
         
         # Process each content type group
         for content_type, content_chunks in content_type_groups.items():
@@ -353,6 +396,17 @@ class WeaviateWorker:
             except Exception as e:
                 logger.error(f"Failed to index {content_type} chunks: {e}")
                 record_error("indexing", "content_type")
+                failures.append(f"{content_type}: {e}")
+        
+        # Every group is still attempted, so a transient failure in one content type
+        # does not cost the others. But the batch as a whole must not come back clean:
+        # the caller's handler is what marks the event failed and routes the message to
+        # the DLQ, and it only runs if this raises.
+        if failures:
+            raise RuntimeError(
+                f"Indexing failed for {len(failures)} of {len(content_type_groups)} "
+                f"content groups ({'; '.join(failures)})"
+            )
         
         return total_indexed
 

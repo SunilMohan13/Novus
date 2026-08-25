@@ -399,34 +399,43 @@ export class incidentQueryComponent implements AfterViewChecked, OnDestroy {
 
     const loadingIndex = this.threadMessages[currentThreadId].findIndex(m => m._id === loadingMessageId);
     let accumulatedResponse = '';
+    let streamFailed = false;
 
-    this.chatService.sendMessageToNetquery(messageText).subscribe({
+    // The thread id doubles as the conversation id, so the backend can resolve a
+    // follow-up question against the earlier turns of this same thread.
+    this.chatService.sendMessageToNetquery(messageText, currentThreadId).subscribe({
       next: (chunk: any) => {
         this.zone.run(() => {
           if (loadingIndex === -1) return;
 
+          let parsedData: any;
           try {
-            const parsedData = JSON.parse(chunk);
-            if (parsedData.chunk) {
-              accumulatedResponse += parsedData.chunk;
-              const updatedMessage = {
-                ...this.threadMessages[currentThreadId][loadingIndex],
-                message: {
-                  ...this.threadMessages[currentThreadId][loadingIndex].message,
-                  output: accumulatedResponse,
-                  safeOutput: this.createSafeHtml(accumulatedResponse)
-                },
-                isLoading: true
-              };
-              this.threadMessages[currentThreadId][loadingIndex] = updatedMessage;
-              this.messages = [...this.threadMessages[currentThreadId]];
-              this.updateMessageTracking();
-              this.cdRef.detectChanges();
-              this.scrollToBottom();
-            }
+            parsedData = JSON.parse(chunk);
           } catch (error) {
             // This might be a non-json chunk or a status update we are ignoring for now
-            console.log('Non-JSON chunk received:', chunk);
+            console.log('Non-JSON chunk received:', chunk, error);
+            return;
+          }
+
+          // The gateway reports failures (timeouts, upstream errors, missing synthesis)
+          // as a data event on an otherwise successful stream, so rxjs never sees an
+          // error. Dropping these is what produced a blank answer with no explanation.
+          if (parsedData.error) {
+            streamFailed = true;
+            console.error('Query stream reported an error:', parsedData.error);
+            this.renderAssistantMessage(
+              currentThreadId,
+              loadingIndex,
+              `Sorry, this question could not be answered: ${parsedData.error}`,
+              false
+            );
+            return;
+          }
+
+          if (parsedData.chunk) {
+            accumulatedResponse += parsedData.chunk;
+            this.renderAssistantMessage(currentThreadId, loadingIndex, accumulatedResponse, true);
+            this.scrollToBottom();
           }
         });
       },
@@ -450,14 +459,26 @@ export class incidentQueryComponent implements AfterViewChecked, OnDestroy {
       complete: () => {
         this.zone.run(() => {
           if (loadingIndex !== -1) {
-            const finalMessage = {
-              ...this.threadMessages[currentThreadId][loadingIndex],
-              isLoading: false
-            };
-            this.threadMessages[currentThreadId][loadingIndex] = finalMessage;
-            this.messages = [...this.threadMessages[currentThreadId]];
-            this.updateMessageTracking();
-            this.cdRef.detectChanges();
+            // A stream can close cleanly having produced nothing at all. Leaving the
+            // placeholder empty renders a blank bubble that looks like a silent failure,
+            // so always say something.
+            if (!streamFailed && !accumulatedResponse) {
+              this.renderAssistantMessage(
+                currentThreadId,
+                loadingIndex,
+                'No answer was returned for this question. Please try again.',
+                false
+              );
+            } else {
+              const finalMessage = {
+                ...this.threadMessages[currentThreadId][loadingIndex],
+                isLoading: false
+              };
+              this.threadMessages[currentThreadId][loadingIndex] = finalMessage;
+              this.messages = [...this.threadMessages[currentThreadId]];
+              this.updateMessageTracking();
+              this.cdRef.detectChanges();
+            }
           }
           this.loadingSend = false;
           this.scrollToBottom();
@@ -465,6 +486,32 @@ export class incidentQueryComponent implements AfterViewChecked, OnDestroy {
       }
     });
   }
+  /**
+   * Replace the body of the in-flight assistant message and push it to the view.
+   */
+  private renderAssistantMessage(
+    threadId: string,
+    index: number,
+    text: string,
+    isLoading: boolean
+  ): void {
+    const existing = this.threadMessages[threadId]?.[index];
+    if (!existing) return;
+
+    this.threadMessages[threadId][index] = {
+      ...existing,
+      message: {
+        ...existing.message,
+        output: text,
+        safeOutput: this.createSafeHtml(text)
+      },
+      isLoading
+    };
+    this.messages = [...this.threadMessages[threadId]];
+    this.updateMessageTracking();
+    this.cdRef.detectChanges();
+  }
+
   private createSafeHtml(text: string): SafeHtml {
     if (!text) {
       return this.sanitizer.bypassSecurityTrustHtml('');

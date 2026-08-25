@@ -332,7 +332,6 @@
           {"text": "MongoDB", "value": "novus-mongo", "selected": false},
           {"text": "MinIO", "value": "minio", "selected": false},
           {"text": "Zookeeper", "value": "zookeeper", "selected": false},
-          {"text": "OpenSearch", "value": "opensearch", "selected": false},
           {"text": "Jaeger", "value": "jaeger", "selected": false},
           {"text": "Grafana", "value": "grafana", "selected": false},
           {"text": "Prometheus", "value": "prometheus", "selected": false},

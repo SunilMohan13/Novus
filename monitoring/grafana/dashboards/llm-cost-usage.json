@@ -1,0 +1,530 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": "-- Grafana --",
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "LLM cost, token usage, throughput, latency and cache effectiveness. Cost/token panels are sourced from the LiteLLM proxy Prometheus exporter; request, latency and cache panels are additionally sourced from the Novus query-service /metrics endpoint.",
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
+      "id": 1,
+      "panels": [],
+      "title": "LLM Cost (LiteLLM)",
+      "type": "row"
+    },
+    {
+      "type": "stat",
+      "title": "Spend (selected range)",
+      "description": "Total LiteLLM-reported spend over the dashboard time range.",
+      "gridPos": {"h": 6, "w": 6, "x": 0, "y": 1},
+      "id": 2,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum(increase(litellm_spend_metric_total{model=~\"$model\"}[$__range]))",
+          "refId": "A",
+          "legendFormat": "spend"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 4,
+          "color": {"mode": "thresholds"},
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 10},
+              {"color": "red", "value": 100}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Burn rate (USD/hour)",
+      "description": "Current spend rate extrapolated to an hourly figure.",
+      "gridPos": {"h": 6, "w": 6, "x": 6, "y": 1},
+      "id": 3,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum(rate(litellm_spend_metric_total{model=~\"$model\"}[5m])) * 3600",
+          "refId": "A",
+          "legendFormat": "USD/hour"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 4,
+          "color": {"mode": "thresholds"},
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 1},
+              {"color": "red", "value": 10}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Cost per model over time (USD/hour)",
+      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 1},
+      "id": 4,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(litellm_spend_metric_total{model=~\"$model\"}[5m])) * 3600",
+          "refId": "A",
+          "legendFormat": "{{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 4,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {"mode": "none", "group": "A"}
+          },
+          "min": 0
+        }
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 7},
+      "id": 10,
+      "panels": [],
+      "title": "Token Usage",
+      "type": "row"
+    },
+    {
+      "type": "timeseries",
+      "title": "Input tokens/sec by model",
+      "gridPos": {"h": 7, "w": 8, "x": 0, "y": 8},
+      "id": 11,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(litellm_input_tokens_metric_total{model=~\"$model\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Output tokens/sec by model",
+      "gridPos": {"h": 7, "w": 8, "x": 8, "y": 8},
+      "id": 12,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(litellm_output_tokens_metric_total{model=~\"$model\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Total tokens/sec by model",
+      "gridPos": {"h": 7, "w": 8, "x": 16, "y": 8},
+      "id": 13,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(litellm_total_tokens_metric_total{model=~\"$model\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Query-service token throughput (in/out)",
+      "description": "Novus llm_token_usage_count histogram observed by query-service, split by token_type.",
+      "gridPos": {"h": 7, "w": 12, "x": 0, "y": 15},
+      "id": 14,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (model_type, token_type) (rate(llm_token_usage_count_sum[5m]))",
+          "refId": "A",
+          "legendFormat": "{{model_type}} / {{token_type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Average tokens per LLM call",
+      "gridPos": {"h": 7, "w": 12, "x": 12, "y": 15},
+      "id": 15,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (model_type, token_type) (rate(llm_token_usage_count_sum[5m])) / clamp_min(sum by (model_type, token_type) (rate(llm_token_usage_count_count[5m])), 0.000000001)",
+          "refId": "A",
+          "legendFormat": "{{model_type}} / {{token_type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 0, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 22},
+      "id": 20,
+      "panels": [],
+      "title": "Request Volume & Errors",
+      "type": "row"
+    },
+    {
+      "type": "timeseries",
+      "title": "LiteLLM request rate by model",
+      "gridPos": {"h": 7, "w": 8, "x": 0, "y": 23},
+      "id": 21,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (requested_model) (rate(litellm_proxy_total_requests_metric_total[5m]))",
+          "refId": "A",
+          "legendFormat": "{{requested_model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "LiteLLM error rate by model (%)",
+      "gridPos": {"h": 7, "w": 8, "x": 8, "y": 23},
+      "id": 22,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "100 * sum by (requested_model) (rate(litellm_proxy_failed_requests_metric_total[5m])) / clamp_min(sum by (requested_model) (rate(litellm_proxy_total_requests_metric_total[5m])), 0.000000001)",
+          "refId": "A",
+          "legendFormat": "{{requested_model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0,
+          "thresholds": {
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 1},
+              {"color": "red", "value": 5}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Query-service LLM calls by model & status",
+      "gridPos": {"h": 7, "w": 8, "x": 16, "y": 23},
+      "id": 23,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (model_type, status) (rate(llm_requests_total[5m]))",
+          "refId": "A",
+          "legendFormat": "{{model_type}} / {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 30},
+      "id": 30,
+      "panels": [],
+      "title": "LLM Latency",
+      "type": "row"
+    },
+    {
+      "type": "timeseries",
+      "title": "LiteLLM API latency by model (p50/p95/p99)",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 31},
+      "id": 31,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (model, le) (rate(litellm_llm_api_latency_metric_bucket{model=~\"$model\"}[5m])))",
+          "refId": "A",
+          "legendFormat": "p50 {{model}}"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (model, le) (rate(litellm_llm_api_latency_metric_bucket{model=~\"$model\"}[5m])))",
+          "refId": "B",
+          "legendFormat": "p95 {{model}}"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (model, le) (rate(litellm_llm_api_latency_metric_bucket{model=~\"$model\"}[5m])))",
+          "refId": "C",
+          "legendFormat": "p99 {{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 0, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Query-service LLM latency (p50/p95/p99)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 31},
+      "id": 32,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (model_type, le) (rate(llm_request_duration_seconds_bucket[5m])))",
+          "refId": "A",
+          "legendFormat": "p50 {{model_type}}"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (model_type, le) (rate(llm_request_duration_seconds_bucket[5m])))",
+          "refId": "B",
+          "legendFormat": "p95 {{model_type}}"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (model_type, le) (rate(llm_request_duration_seconds_bucket[5m])))",
+          "refId": "C",
+          "legendFormat": "p99 {{model_type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 0, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 39},
+      "id": 40,
+      "panels": [],
+      "title": "Cache Effectiveness",
+      "type": "row"
+    },
+    {
+      "type": "stat",
+      "title": "Cache hit rate (all caches)",
+      "description": "Ratio of cache_operations_total{result=\"hit\"} to all cache operations recorded by query-service.",
+      "gridPos": {"h": 7, "w": 6, "x": 0, "y": 40},
+      "id": 41,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "100 * sum(rate(cache_operations_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(cache_operations_total[5m])), 0.000000001)",
+          "refId": "A",
+          "legendFormat": "hit rate"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "color": {"mode": "thresholds"},
+          "thresholds": {
+            "steps": [
+              {"color": "red", "value": null},
+              {"color": "yellow", "value": 25},
+              {"color": "green", "value": 50}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Cache hit rate by cache type (%)",
+      "gridPos": {"h": 7, "w": 9, "x": 6, "y": 40},
+      "id": 42,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "100 * sum by (cache_type) (rate(cache_operations_total{result=\"hit\"}[5m])) / clamp_min(sum by (cache_type) (rate(cache_operations_total[5m])), 0.000000001)",
+          "refId": "A",
+          "legendFormat": "{{cache_type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0,
+          "max": 100
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Reported cache hit ratio gauge",
+      "description": "cache_hit_ratio gauge published directly by query-service.",
+      "gridPos": {"h": 7, "w": 9, "x": 15, "y": 40},
+      "id": 43,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "cache_hit_ratio",
+          "refId": "A",
+          "legendFormat": "{{cache_type}} ({{service}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 0, "showPoints": "never"},
+          "min": 0,
+          "max": 1
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "LiteLLM provider prompt-cache reads (tokens/sec)",
+      "description": "Provider-side prompt caching reported by LiteLLM. Higher values mean more input tokens were served from the provider prompt cache and billed at a reduced rate.",
+      "gridPos": {"h": 7, "w": 24, "x": 0, "y": 47},
+      "id": 44,
+      "datasource": {"uid": "Prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(litellm_input_cached_tokens_metric_total{model=~\"$model\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"},
+          "min": 0
+        }
+      }
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 27,
+  "style": "dark",
+  "tags": ["novus", "llm", "cost"],
+  "templating": {
+    "list": [
+      {
+        "current": {"selected": false, "text": "All", "value": "$__all"},
+        "datasource": {"uid": "Prometheus"},
+        "hide": 0,
+        "includeAll": true,
+        "label": "Model",
+        "multi": true,
+        "name": "model",
+        "options": [],
+        "query": "label_values(litellm_spend_metric_total, model)",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {"from": "now-6h", "to": "now"},
+  "timepicker": {},
+  "timezone": "",
+  "title": "Novus LLM Cost & Usage",
+  "uid": "novus-llm-cost",
+  "version": 1
+}

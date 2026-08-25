@@ -1,31 +1,51 @@
-kafka-python-ng==2.2.2
-minio==7.2.7
-redis==5.2.1
-pydantic==2.11.10
-pydantic-settings==2.11.0
-python-dotenv==1.1.1
-PyMuPDF==1.26.4
-pypdf==6.0.0
+kafka-python==3.0.9
+minio==7.2.20
+redis==8.1.0
+pydantic==2.13.4
+pydantic-settings==2.14.2
+python-dotenv==1.2.2
+PyMuPDF==1.28.0
+pypdf==6.14.2
 python-docx==1.2.0
-easyocr==1.7.2
-opencv-python-headless==4.12.0.88
-pillow==11.3.0
-numpy==2.2.6
-pandas==2.3.2
-langchain==0.3.27
-langchain-community==0.3.29
-langchain-text-splitters==0.3.11
-sentence-transformers==5.1.0
-transformers==4.56.1
-torch==2.8.0
-tenacity==9.1.2
-prometheus-client==0.22.1
-opentelemetry-api==1.24.0
-tiktoken==0.11.0
+# easyocr removed: it was never imported, and OCR now runs through the
+# tesseract-ocr CLI that the image already installs. Keeping it meant shipping a
+# second deep-learning OCR stack (and its runtime model downloads) unused.
+opencv-python-headless==5.0.0.93
+pillow==12.3.0
+numpy==2.4.6
+pandas==3.0.5
+# Docling is the only LangChain surface used here; the umbrella, community and
+# text-splitters packages were pinned but never imported.
+langchain-core==1.5.3
+sentence-transformers==5.6.1
+# Held below the 5.14.1 used elsewhere: docling 2.118 pulls docling-core[chunking],
+# which caps transformers. Raise this only when docling relaxes that bound.
+transformers==5.8.1
+# CPU build -- see the note in embedding-service/requirements.txt. Docling's layout
+# and TableFormer models run on CPU here; the bare pin resolved to the CUDA wheel
+# and made this the largest image in the platform.
+torch==2.13.0+cpu
+tenacity==9.1.4
+prometheus-client==0.26.0
+# Declared explicitly because app/ imports psutil directly (worker memory guards
+# and app/healthcheck.py). It was previously satisfied only as a transitive dep of
+# accelerate, which docling pulls in -- so a docling upgrade that dropped
+# accelerate would have broken the healthcheck rather than a dependency install.
+psutil==7.2.2
+opentelemetry-api==1.44.0
+opentelemetry-sdk==1.44.0
+opentelemetry-exporter-otlp==1.44.0
+opentelemetry-instrumentation-fastapi==0.65b0
+tiktoken==0.13.0
 
 # Enhanced processing dependencies
-docling==2.51.0
-docling-core==2.48.0
-langchain-docling==1.0.0
-celery==5.5.3
+docling==2.118.0
+docling-core==2.90.0
+# langchain-docling removed: its loader flattened Docling's chunk metadata into a
+# single opaque `dl_meta` blob, which is how page/section attribution was being
+# lost. app/services/chunk_builder.py reads DocChunk.meta directly instead.
+celery==5.6.3
 typing-extensions>=4.8.0
+
+# OpenTelemetry (managed by scripts/sync_otel_requirements.py)
+opentelemetry-instrumentation-httpx==0.65b0

@@ -11,11 +11,12 @@ import json
 import logging
 import signal
 import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional, List
 
-from kafka import KafkaConsumer
-from kafka.errors import NoBrokersAvailable, KafkaError
+from kafka import KafkaConsumer, KafkaProducer
+from kafka.errors import KafkaError
 from motor.motor_asyncio import AsyncIOMotorClient
 import redis.asyncio as redis
 
@@ -26,7 +27,7 @@ try:
     # Try importing as installed package (Docker/production)
     from novus_shared import (
         setup_logging, PrometheusMetrics,
-        BaseServiceException, ExternalServiceException
+        BaseServiceException, ExternalServiceException, publish_to_dlq,
     )
 except ImportError:
     # Fallback to relative import for development
@@ -36,6 +37,13 @@ except ImportError:
     from logging_config import setup_logging
     from prometheus_metrics import PrometheusMetrics
     from exceptions import BaseServiceException, ExternalServiceException
+    from kafka_dlq import publish_to_dlq
+
+try:
+    from novus_shared import setup_otel, get_tracer
+except ImportError:
+    setup_otel = None  # type: ignore
+    get_tracer = None  # type: ignore
 
 # Initialize settings and logging
 settings = get_settings()
@@ -78,6 +86,7 @@ class MemoryWorker:
         
         # Kafka consumer
         self.consumer: Optional[KafkaConsumer] = None
+        self.producer: Optional[KafkaProducer] = None
         
         # Worker state
         self.running = False
@@ -106,6 +115,9 @@ class MemoryWorker:
         """
         try:
             logger.info("Starting memory service initialization...")
+            
+            if setup_otel is not None:
+                setup_otel(self.settings.service_name)
             
             # Initialize MongoDB
             logger.info("Initializing MongoDB connection...")
@@ -144,14 +156,18 @@ class MemoryWorker:
                         bootstrap_servers=self.settings.kafka_bootstrap_servers.split(','),
                         value_deserializer=lambda m: json.loads(m.decode('utf-8')),
                         group_id="memory-workers",
-                        enable_auto_commit=True,
+                        enable_auto_commit=False,
                         auto_offset_reset='earliest',
                         api_version=(0, 10, 2),
                         consumer_timeout_ms=10000  # Add timeout
                     )
+                    self.producer = KafkaProducer(
+                        bootstrap_servers=self.settings.kafka_bootstrap_servers.split(','),
+                        value_serializer=lambda v: json.dumps(v, default=str).encode('utf-8'),
+                    )
                     logger.info("Kafka connection established successfully")
                     break
-                except (NoBrokersAvailable, KafkaError, OSError) as e:
+                except (KafkaError, OSError) as e:
                     attempts += 1
                     logger.warning(f"Kafka connection attempt {attempts}/{max_attempts} failed: {e}")
                     if attempts >= max_attempts:
@@ -172,6 +188,24 @@ class MemoryWorker:
             logger.error(f"Failed to initialize memory service: {e}")
             raise BaseServiceException(f"Initialization failed: {e}")
 
+    def _consume_span(self, topic: str):
+        """
+        Return a tracing span context for one consumed Kafka message.
+        
+        Falls back to a no-op context when OpenTelemetry is unavailable.
+        """
+        tracer = get_tracer(__name__) if get_tracer is not None else None
+        if tracer is None:
+            return nullcontext()
+        return tracer.start_as_current_span(
+            f"consume.{topic}",
+            attributes={
+                "messaging.system": "kafka",
+                "messaging.destination": topic,
+                "messaging.kafka.consumer.group": "memory-workers",
+            },
+        )
+
     async def start(self) -> None:
         """
         Start the main worker loop to process Kafka messages.
@@ -189,10 +223,27 @@ class MemoryWorker:
                     message_batch = self.consumer.poll(timeout_ms=1000)
                     
                     if message_batch:
-                        for _, messages in message_batch.items():
+                        for topic_partition, messages in message_batch.items():
                             for msg in messages:
-                                await self.process_message(msg.value)
-                                self.processed_messages += 1
+                                try:
+                                    with self._consume_span(topic_partition.topic):
+                                        await self.process_message(msg.value)
+                                    self.consumer.commit()
+                                    self.processed_messages += 1
+                                except Exception as e:
+                                    logger.error(f"Failed to process message at offset {msg.offset}: {e}")
+                                    if self.producer:
+                                        try:
+                                            publish_to_dlq(
+                                                self.producer,
+                                                source_topic=topic_partition.topic,
+                                                message=msg,
+                                                error=e,
+                                                service_name=self.settings.service_name,
+                                            )
+                                            self.producer.flush()
+                                        except Exception as dlq_err:
+                                            logger.error(f"Failed to publish to DLQ: {dlq_err}")
                 else:
                     # No Kafka consumer, just wait
                     await asyncio.sleep(1.0)
@@ -365,6 +416,9 @@ class MemoryWorker:
         
         if self.consumer:
             self.consumer.close()
+
+        if self.producer:
+            self.producer.close()
         
         if self.mongo:
             self.mongo.close()

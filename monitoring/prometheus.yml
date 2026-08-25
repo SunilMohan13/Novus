@@ -53,8 +53,30 @@ scrape_configs:
     scrape_interval: 15s
     scrape_timeout: 10s
 
-  # Worker Services (Note: These are Kafka workers without HTTP endpoints)
-  # Metrics would be collected via JMX or push gateway if needed
+  # LiteLLM proxy — LLM cost, token and latency metrics
+  # Requires `litellm_settings: callbacks: ["prometheus"]` in the LiteLLM config
+  # so that /metrics is exposed. Consumed by the "Novus LLM Cost & Usage" dashboard.
+  - job_name: 'litellm'
+    static_configs:
+      - targets: ['litellm:4000']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+
+  # Worker metrics via Pushgateway
+  - job_name: 'pushgateway'
+    honor_labels: true
+    static_configs:
+      - targets: ['pushgateway:9091']
+    scrape_interval: 15s
+    scrape_timeout: 10s
+
+  # Knowledge pipeline workers (push metrics)
+  - job_name: 'kafka-workers'
+    honor_labels: true
+    static_configs:
+      - targets: ['pushgateway:9091']
+    scrape_interval: 30s
   # - job_name: 'pdf-processing-service'
   #   static_configs:
   #     - targets: ['pdf-processing-service:8080']
@@ -133,14 +155,6 @@ scrape_configs:
   # - job_name: 'mongodb'
   #   static_configs:
   #     - targets: ['mongodb-exporter:9216']
-  #   metrics_path: '/metrics'
-  #   scrape_interval: 30s
-  #   scrape_timeout: 10s
-
-  # Search Engine (OpenSearch) - requires opensearch exporter
-  # - job_name: 'opensearch'
-  #   static_configs:
-  #     - targets: ['opensearch-exporter:9114']
   #   metrics_path: '/metrics'
   #   scrape_interval: 30s
   #   scrape_timeout: 10s

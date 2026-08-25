@@ -9,10 +9,11 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional
 
-from kafka import KafkaConsumer
-from kafka.errors import NoBrokersAvailable
+from kafka import KafkaConsumer, KafkaProducer
+from kafka.errors import KafkaError
 from prometheus_client import Counter, Histogram, Gauge
 
 from .config import get_settings
@@ -23,19 +24,26 @@ from .services.kg_updater import KGUpdater
 # Import shared utilities for status tracking
 try:
     # Try importing as installed package (Docker/production)
-    from novus_shared import ProcessingStage, get_status_tracker
+    from novus_shared import ProcessingStage, get_status_tracker, publish_to_dlq
 except ImportError:
     # Fallback to relative import for development
     import os
     import sys
     sys.path.append(os.path.join(os.path.dirname(__file__), '../../shared'))
     from status_tracker import ProcessingStage, StatusTracker, StatusUpdate, ProcessingStatus
+    from kafka_dlq import publish_to_dlq
     
     async def get_status_tracker(service_name: str = "unknown") -> StatusTracker:
         """Get or create a status tracker instance"""
         tracker = StatusTracker()
         await tracker.initialize()
         return tracker
+
+try:
+    from novus_shared import setup_otel, get_tracer
+except ImportError:
+    setup_otel = None  # type: ignore
+    get_tracer = None  # type: ignore
 
 # Configure logging
 logging.basicConfig(
@@ -78,6 +86,7 @@ class ArangoWorker:
         self.extractor = EntityExtractor()
         self.kg: Optional[KGUpdater] = None
         self.consumer: Optional[KafkaConsumer] = None
+        self.producer: Optional[KafkaProducer] = None
         self.running = False
         self.status_tracker: Optional[Any] = None
         
@@ -91,6 +100,9 @@ class ArangoWorker:
             Exception: If initialization of any component fails.
         """
         try:
+            if setup_otel is not None:
+                setup_otel(self.settings.service_name)
+            
             await self.db.initialize()
             self.kg = KGUpdater(self.db)
             
@@ -106,12 +118,16 @@ class ArangoWorker:
                         bootstrap_servers=self.settings.kafka_bootstrap_servers.split(','),
                         value_deserializer=lambda m: json.loads(m.decode('utf-8')),
                         group_id=self.settings.kafka_consumer_group,
-                        enable_auto_commit=True,
+                        enable_auto_commit=False,
                         auto_offset_reset='earliest',
                         api_version=(0, 10, 2)
                     )
+                    self.producer = KafkaProducer(
+                        bootstrap_servers=self.settings.kafka_bootstrap_servers.split(','),
+                        value_serializer=lambda v: json.dumps(v, default=str).encode('utf-8'),
+                    )
                     break
-                except NoBrokersAvailable:
+                except KafkaError:
                     attempts += 1
                     logger.warning("Kafka not available yet, retrying... (%d)", attempts)
                     await asyncio.sleep(2)
@@ -123,6 +139,24 @@ class ArangoWorker:
             WORKER_HEALTH.set(0)
             logger.error(f"Failed to initialize ArangoDB worker: {e}")
             raise
+
+    def _consume_span(self, topic: str):
+        """
+        Return a tracing span context for one consumed Kafka message.
+        
+        Falls back to a no-op context when OpenTelemetry is unavailable.
+        """
+        tracer = get_tracer(__name__) if get_tracer is not None else None
+        if tracer is None:
+            return nullcontext()
+        return tracer.start_as_current_span(
+            f"consume.{topic}",
+            attributes={
+                "messaging.system": "kafka",
+                "messaging.destination": topic,
+                "messaging.kafka.consumer.group": self.settings.kafka_consumer_group,
+            },
+        )
 
     async def start(self) -> None:
         """
@@ -137,9 +171,30 @@ class ArangoWorker:
             try:
                 message_batch = self.consumer.poll(timeout_ms=1000)
                 if message_batch:
-                    for _, messages in message_batch.items():
+                    for topic_partition, messages in message_batch.items():
                         for msg in messages:
-                            await self.process_embedding_event(msg.value)
+                            try:
+                                with self._consume_span(topic_partition.topic):
+                                    await self.process_embedding_event(msg.value)
+                                self.consumer.commit()
+                            except Exception as e:
+                                logger.error(
+                                    "Failed to process embedding event at offset %s: %s",
+                                    msg.offset,
+                                    e,
+                                )
+                                if self.producer:
+                                    try:
+                                        publish_to_dlq(
+                                            self.producer,
+                                            source_topic=topic_partition.topic,
+                                            message=msg,
+                                            error=e,
+                                            service_name=self.settings.service_name,
+                                        )
+                                        self.producer.flush()
+                                    except Exception as dlq_err:
+                                        logger.error("Failed to publish to DLQ: %s", dlq_err)
                 await asyncio.sleep(0.05)
                 
             except Exception as e:
@@ -279,6 +334,8 @@ class ArangoWorker:
         self.running = False
         if self.consumer:
             self.consumer.close()
+        if self.producer:
+            self.producer.close()
         WORKER_HEALTH.set(0)
         logger.info("ArangoDB worker shut down successfully")
 

@@ -83,9 +83,16 @@ export class ChatService {
     return this.http.get(url, { headers: headers });
   }
 
-  sendMessageToNetquery(message: string): Observable<any> {
+  /**
+   * Send a question to the RAG pipeline.
+   *
+   * conversationId is the thread id. It lets the backend resolve follow-up questions
+   * ("explain the second stage") against the earlier turns of this thread before it
+   * retrieves; without it every message is treated as an unrelated new question.
+   */
+  sendMessageToNetquery(message: string, conversationId?: string): Observable<any> {
     const url = this.netqueryUrl;
-    const payload =  {
+    const payload: { [key: string]: any } = {
     // "query": "show process-level inbound error-handling stats in BGP on 8000 router",
     "tenant_id": "NOVUS_RAG",
     //   "filters": { "topic": "Device", "device": "Router", "version": "8000" },
@@ -94,6 +101,9 @@ export class ChatService {
     "top_k": 3,
     "synthesize": true
 }
+    if (conversationId) {
+      payload['conversation_id'] = conversationId;
+    }
     const token = sessionStorage.getItem(environment.authTokenKey);
     const headers: { [key: string]: string } = {
       'Content-Type': 'application/json'
@@ -118,6 +128,7 @@ export class ChatService {
     return new Observable(observer => {
       const ctrl = new AbortController();
       let retries = 1;
+      let streamStarted = false;
 
       fetchEventSource(url, {
         method: 'POST',
@@ -138,6 +149,7 @@ export class ChatService {
           throw new Error(`Failed to connect. Status: ${response.status}, Content-Type: '${response.headers.get('content-type')}'`);
         },
         onmessage: (ev) => {
+          streamStarted = true;
           if (ev.event === 'close') {
             observer.complete();
           } else {
@@ -149,8 +161,12 @@ export class ChatService {
           observer.complete();
         },
         onerror: (err) => {
-          if (retries > 0) {
+          // Only retry a failure to establish the connection. Once the stream has
+          // started, a retry re-runs the whole RAG query -- doubling load on exactly
+          // the slow queries that are already struggling -- so fail loudly instead.
+          if (retries > 0 && !streamStarted) {
             retries--;
+            console.warn('Query stream failed before any data; retrying once.', err);
             return 1000; // Retry after 1 second
           }
           observer.error(err);

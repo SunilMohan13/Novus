@@ -6,7 +6,7 @@ support and validation for the API Gateway microservice.
 """
 
 from typing import List, Optional
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     
     # Database URLs
     weaviate_url: str = Field(..., description="URL of the Weaviate vector database")
+    weaviate_api_key: Optional[str] = Field(default=None, description="Weaviate API key")
     arango_url: str = Field(..., description="URL of the ArangoDB graph database")
     arango_username: str = Field(default="root", description="ArangoDB username")
     arango_password: str = Field(..., description="ArangoDB password")
@@ -45,11 +46,42 @@ class Settings(BaseSettings):
     mongo_max_connections: int = Field(default=100, description="Maximum MongoDB connections")
     mongo_timeout: int = Field(default=30, description="MongoDB operation timeout in seconds")
     
+    # Redis (rate limiting)
+    redis_url: str = Field(default="redis://redis:6379", description="Redis connection URL")
+
+    # Rate limiting
+    enable_rate_limiting: bool = Field(default=True, description="Enable Redis rate limiting")
+    rate_limit_window_seconds: int = Field(default=60, description="Rate limit window")
+    rate_limit_max_requests: int = Field(default=100, description="Max requests per window")
+
     # Security configuration
     enable_cors: bool = Field(default=True, description="Enable CORS middleware")
-    cors_origins: List[str] = Field(default=["*"], description="Allowed CORS origins")
-    cors_methods: List[str] = Field(default=["*"], description="Allowed CORS methods")
-    cors_headers: List[str] = Field(default=["*"], description="Allowed CORS headers")
+    cors_origins: List[str] = Field(
+        default=["http://localhost:4200", "http://127.0.0.1:4200"],
+        description="Allowed CORS origins",
+    )
+    cors_methods: List[str] = Field(default=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+    cors_headers: List[str] = Field(default=["Authorization", "Content-Type"])
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, v):
+        if isinstance(v, str):
+            import json
+            try:
+                return json.loads(v)
+            except json.JSONDecodeError:
+                return [origin.strip() for origin in v.split(",") if origin.strip()]
+        return v
+
+    @model_validator(mode="after")
+    def validate_cors_with_credentials(self):
+        if self.enable_cors and "*" in self.cors_origins:
+            raise ValueError(
+                "CORS origins cannot include '*' when credentials are enabled; "
+                "set explicit origins via CORS_ORIGINS"
+            )
+        return self
     
     # Logging configuration
     log_level: str = Field(default="INFO", description="Logging level")
@@ -63,6 +95,13 @@ class Settings(BaseSettings):
     
     # Performance configuration
     request_timeout: int = Field(default=30, description="Request timeout in seconds")
+    # Query proxying needs its own, longer budget. A RAG query performs retrieval,
+    # cross-encoder reranking and LLM synthesis, and the generic 30s timeout silently cut
+    # it off: the gateway aborted, the SSE stream emitted an error event, and the UI showed
+    # an empty answer even though query-service went on to return results successfully.
+    query_timeout: int = Field(
+        default=120, description="Timeout in seconds for query service requests"
+    )
     max_request_size: int = Field(default=16 * 1024 * 1024, description="Maximum request size in bytes")
     
     class Config:

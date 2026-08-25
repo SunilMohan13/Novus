@@ -1,29 +1,49 @@
-fastapi==0.118.0
-uvicorn==0.37.0
-weaviate-client==4.16.9
-python-arango==8.2.2
-opensearch-py==2.7.1
-langchain==0.3.27
-langgraph==0.6.7
-langchain-community==0.3.29
-langchain-core==0.3.75
-langchain-openai==0.3.0
-sentence-transformers==5.1.0
-transformers==4.56.1
-openai==1.107.0
-redis==5.2.1
-pydantic==2.11.10
-pydantic-settings==2.11.0
+fastapi==0.141.1
+uvicorn==0.52.1
+weaviate-client==4.22.0
+python-arango==8.3.3
+# Only langgraph.graph and langchain_core.messages are imported here; the
+# langchain umbrella and langchain-community were unused transitively-heavy pins.
+langgraph==1.2.10
+langchain-core==1.5.3
+langchain-openai==1.4.1
+# Not imported by this service directly. Required by the cross-encoder reranker
+# in services/shared/reranker.py and the local embedding fallback in
+# llm_service/providers/local_provider.py, both mounted into this container.
+sentence-transformers==5.6.1
+# transformers and torch are transitive deps of sentence-transformers, pinned
+# here so the image is reproducible. 5.14.1 rather than the root file's 5.8.1
+# because this service does not pin docling, which caps transformers.
+transformers==5.14.1
+# CPU build -- see the note in embedding-service/requirements.txt. The bare pin
+# resolved to the CUDA wheel and added ~3.6GB of nvidia/triton to this image for a
+# service that only runs a cross-encoder rerank on CPU.
+torch==2.13.0+cpu
+openai==2.53.0
+redis==8.1.0
+pydantic==2.13.4
+pydantic-settings==2.14.2
 httpx==0.28.1
-tenacity==9.1.2
-prometheus-fastapi-instrumentator==7.1.0
-orjson==3.11.3
-PyYAML==6.0.2
+tenacity==9.1.4
+prometheus-fastapi-instrumentator==8.1.0
+orjson==3.11.9
+PyYAML==6.0.3
 
 # Enhanced RAG dependencies
-numpy==2.2.6
-scikit-learn==1.7.2
-tiktoken==0.11.0
-typing-extensions==4.15.0
-xxhash==3.5.0
+# numpy and scikit-learn are not imported by this service directly; both arrive as
+# sentence-transformers dependencies. The pins are kept so the resolved versions
+# stay reproducible rather than drifting with sentence-transformers releases --
+# they cost nothing, since the packages are installed either way.
+numpy==2.4.6
+scikit-learn==1.9.0
+# tiktoken removed: no module under services/query-service or services/shared
+# imports it. Token counting on the query path goes through the LLM client.
+typing-extensions==4.16.0
+xxhash==3.8.1
 
+# OpenTelemetry (managed by scripts/sync_otel_requirements.py)
+opentelemetry-api==1.44.0
+opentelemetry-sdk==1.44.0
+opentelemetry-exporter-otlp==1.44.0
+opentelemetry-instrumentation-httpx==0.65b0
+opentelemetry-instrumentation-fastapi==0.65b0

@@ -1,22 +1,34 @@
-kafka-python-ng==2.2.2
-redis==5.2.1
-pydantic==2.11.10
-pydantic-settings==2.11.0
-python-dotenv==1.1.1
-openai==1.107.0
-sentence-transformers==5.1.0
-transformers==4.56.1
-torch==2.8.0
-numpy==2.2.6
-scikit-learn==1.7.2
-tenacity==9.1.2
-prometheus-client==0.22.1
-opentelemetry-api==1.24.0
+kafka-python==3.0.9
+redis==8.1.0
+pydantic==2.13.4
+pydantic-settings==2.14.2
+python-dotenv==1.2.2
+openai==2.53.0
+sentence-transformers==5.6.1
+transformers==5.14.1
+# CPU build. The bare `torch==2.13.0` on PyPI is the CUDA wheel and pulled in
+# nvidia/ (2.9GB) + triton/ (652MB) + cuda/ (27MB) that this service never used --
+# no Novus service requests a GPU device in docker-compose.yaml. The "+cpu" local
+# version is named explicitly so resolution does not depend on index precedence.
+# Installed via the base image; see services/base/Dockerfile.ai.
+torch==2.13.0+cpu
+numpy==2.4.6
+scikit-learn==1.9.0
+tenacity==9.1.4
+prometheus-client==0.26.0
+opentelemetry-api==1.44.0
+opentelemetry-sdk==1.44.0
+opentelemetry-exporter-otlp==1.44.0
+opentelemetry-instrumentation-fastapi==0.65b0
 httpx==0.28.1
-aiohttp==3.12.15
-xxhash==3.5.0
+xxhash==3.8.1
 
 # Enhanced embedding dependencies
-celery==5.5.3
-typing-extensions==4.15.0
+# celery removed: no broker, worker entrypoint or task decorator exists in this
+# service -- app/worker.py is a plain Kafka consumer loop. It was never imported.
+# aiohttp removed for the same reason; HTTP here goes through httpx/openai.
+typing-extensions==4.16.0
 pybloom-live==4.0.0
+
+# OpenTelemetry (managed by scripts/sync_otel_requirements.py)
+opentelemetry-instrumentation-httpx==0.65b0

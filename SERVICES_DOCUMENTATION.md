@@ -25,7 +25,7 @@ Novus is a **production-grade, multi-tenant Retrieval-Augmented Generation (RAG)
 
 - **Vector Search** (Weaviate) for semantic similarity
 - **Knowledge Graphs** (ArangoDB) for relationship understanding
-- **Full-Text Search** (OpenSearch) for exact matching
+- **Full-Text Search** (Weaviate native BM25) for exact matching
 - **Agentic RAG Pipeline** with 7 specialized AI agents
 - **Event-Driven Architecture** via Kafka for scalability
 
@@ -1205,12 +1205,12 @@ Agent 4: Graph-Augmented Retrieval Agent (0.5-2s)
   Output: 30-50 enriched results
 
 Agent 5: Multimodal Retrieval Agent (0.3-1s)
-  Purpose: OpenSearch full-text retrieval
+  Purpose: Weaviate BM25 full-text retrieval
   Actions:
     - BM25 scoring
     - Exact phrase matching
     - Term frequency analysis
-  Output: 20-30 results from OpenSearch
+  Output: 20-30 results from Weaviate BM25
   
   Fusion:
     - Combine vector + full-text results
@@ -1331,7 +1331,7 @@ Savings:
        │       Results: 50 chunks
        ↓
 [T+2.32s] Agent 5: Multimodal Retrieval
-       │       - OpenSearch BM25 (0.5s)
+       │       - Weaviate BM25 (0.5s)
        │       - Result fusion (0.2s)
        │       Results: 30 additional chunks
        ↓
@@ -1804,7 +1804,7 @@ FINAL STATUS
          - Final: 45 chunks
        ↓
 [1.87] Agent 5: Multimodal Retrieval (0.7s)
-       - OpenSearch BM25 query (0.5s)
+       - Weaviate BM25 query (0.5s)
        - Exact phrase: "BGP configuration"
        - Results: 25 chunks
        - Result fusion (0.2s)
@@ -1865,7 +1865,7 @@ Response Structure:
   "metadata": {
     "cache_hit": false,
     "sources_count": 8,
-    "databases_queried": ["weaviate", "arangodb", "opensearch"],
+    "databases_queried": ["weaviate", "arangodb"],
     "ml_metadata_used": true
   }
 }
@@ -2085,17 +2085,6 @@ Memory: 2-8GB
 Eviction: LRU
 TTL: 5min-24hr
 Hit rate: 80-95%
-```
-
-**OpenSearch (Full-Text Search)**:
-```
-Purpose: Exact text matching
-Version: 2.9+
-Storage: Persistent volume
-Indices: 10-50
-Documents: 100K-10M+
-Query latency: 50-200ms
-Memory: 2-16GB
 ```
 
 **MinIO (Object Storage)**:

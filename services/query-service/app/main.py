@@ -5,6 +5,7 @@ This service handles query processing, retrieval from multiple data sources,
 LLM interactions, and response synthesis for the RAG pipeline.
 """
 
+import asyncio
 import logging
 import os
 import time
@@ -24,6 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .config import get_settings
+from .utils.shared_imports import get_weaviate_auth
 from .services.router import QueryRouter
 from .services.orchestrator import Orchestrator
 
@@ -61,6 +63,14 @@ class QueryRequest(BaseModel):
     synthesize: Optional[bool] = Field(default=True, description="Enable response synthesis")
     debug: Optional[bool] = Field(default=False, description="Enable debug mode")
     user_email: Optional[str] = Field(default=None, description="User email for context")
+    conversation_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "Conversation/thread identifier. When supplied, follow-up questions are "
+            "resolved against the recent turns of that conversation before retrieval."
+        ),
+    )
 
 
 class QueryResponse(BaseModel):
@@ -71,6 +81,57 @@ class QueryResponse(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict, description="Response metadata")
     debug_info: Optional[Dict[str, Any]] = Field(default=None, description="Debug information")
     processing_time_ms: int = Field(..., description="Processing time in milliseconds")
+    conversation_id: Optional[str] = Field(
+        default=None, description="Conversation identifier this turn belongs to"
+    )
+    # Exposed so a client can show what was actually searched for. A silent rewrite is
+    # hard to debug when a follow-up returns something unexpected.
+    resolved_query: Optional[str] = Field(
+        default=None,
+        description="Standalone query used for retrieval, if the follow-up was rewritten",
+    )
+
+
+async def _resolve_follow_up(
+    orchestrator: Any,
+    req: "QueryRequest",
+    query_id: str,
+) -> tuple:
+    """
+    Turn a conversational follow-up into a standalone retrieval query.
+
+    Returns (retrieval_query, formatted_history, resolved_query_or_None).
+
+    Every failure path returns the original query. Conversation memory is an enhancement
+    to retrieval quality, so a Redis outage or a bad LLM rewrite must degrade to
+    single-turn behaviour rather than fail a query the user is waiting on.
+    """
+    memory = getattr(orchestrator, "conversation_memory", None)
+    if memory is None:
+        return req.query, "", None
+
+    try:
+        from .services.conversation_memory import (
+            contextualize_query,
+            format_history,
+        )
+        from llm_service.exports import get_llm
+
+        turns = await memory.get_turns(req.tenant_id, req.conversation_id)
+        if not turns:
+            logger.debug(f"[{query_id}] No prior turns for conversation {req.conversation_id}")
+            return req.query, "", None
+
+        history = format_history(turns)
+        rewritten = await contextualize_query(req.query, turns, get_llm())
+        
+        if rewritten != req.query:
+            logger.info(f"[{query_id}] Follow-up resolved to: {rewritten}")
+            return rewritten, history, rewritten
+        return req.query, history, None
+    except Exception as exc:
+        logger.warning(f"[{query_id}] Follow-up resolution failed, treating as standalone: {exc}")
+        return req.query, "", None
 
 
 class HealthResponse(BaseModel):
@@ -101,30 +162,26 @@ async def lifespan(app: FastAPI):
         log_file_path=settings.log_file_path
     )
     
-    # Ensure root logger also uses the configured level for all modules
-    root_logger = logging.getLogger()
-    root_logger.setLevel(getattr(logging, settings.log_level.upper()))
+    # The root logger deliberately stays at WARNING even when this service runs at DEBUG.
+    #
+    # It was previously set to settings.log_level, so LOG_LEVEL=DEBUG turned on DEBUG for
+    # every third-party library too. httpcore alone then logged ~10 lines per HTTP request,
+    # which drowned the service's own output. Application loggers are configured explicitly
+    # by setup_logging; anything reaching the root logger is by definition not ours.
+    logging.getLogger().setLevel(logging.WARNING)
     
-    # Configure uvicorn loggers to use our format
-    uvicorn_logger = logging.getLogger("uvicorn")
-    uvicorn_access_logger = logging.getLogger("uvicorn.access")
-    
-    # Ensure all uvicorn logs go through our configured handlers
-    for handler in service_logger.handlers:
-        uvicorn_logger.addHandler(handler)
-        uvicorn_access_logger.addHandler(handler)
+    # Application sub-loggers (app.*) follow the service level so per-module DEBUG still
+    # works when LOG_LEVEL=DEBUG, without dragging in dependencies.
+    for app_logger_name in ("app", "reranker", "novus_shared", "shared"):
+        logging.getLogger(app_logger_name).setLevel(
+            getattr(logging, settings.log_level.upper())
+        )
     
     # Use the configured service logger instead of module logger
     global logger
     logger = service_logger
     
     logger.info(f"Starting {settings.service_name} v{settings.service_version}")
-    
-    # Suppress noisy third-party warnings
-    logging.getLogger("asyncio").setLevel(logging.WARNING)
-    logging.getLogger("weaviate.warnings").setLevel(logging.ERROR)
-    logging.getLogger("urllib3").setLevel(logging.WARNING)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
     
     # Initialize metrics - use global instance
     metrics = get_global_metrics()
@@ -155,7 +212,18 @@ async def lifespan(app: FastAPI):
     # Store in app state for use in endpoints
     app.state.router = router
     app.state.orchestrator = orchestrator
-    
+
+    # Initialize embedding dimension projectors up front. For the local embedding
+    # provider this loads the SAME projection weights the embedding-service persisted
+    # in Redis, so query embeddings occupy the same space as the ingested vectors.
+    # (For the openai provider this is a cheap no-op.)
+    try:
+        from llm_service.providers.embeddings_provider import get_embeddings_provider
+        await get_embeddings_provider().initialize_projectors()
+        logger.info("Embedding dimension projectors initialized")
+    except Exception as e:
+        logger.warning(f"Failed to initialize embedding projectors (local provider may be inconsistent): {e}")
+
     # Initialize Weaviate client for inspection endpoints
     try:
         parsed = urlparse(settings.weaviate_url)
@@ -168,6 +236,9 @@ async def lifespan(app: FastAPI):
             grpc_host=host,
             grpc_port=50051,
             grpc_secure=False,
+            auth_credentials=get_weaviate_auth(
+                getattr(settings, "weaviate_api_key", None)
+            ),
         )
         app.state.weaviate_client = client
         logger.info("Weaviate client initialized successfully")
@@ -176,10 +247,32 @@ async def lifespan(app: FastAPI):
         # Don't fail startup if Weaviate is unavailable
         app.state.weaviate_client = None
     
+    # Warm the reranker in the background.
+    #
+    # Loading it lazily inside the first query cost ~40s (HuggingFace download plus model
+    # init), which exceeded the api-gateway request timeout and made the first query of a
+    # cold deployment return nothing. It runs as a task rather than inline so a slow or
+    # offline model download cannot block the service from accepting traffic; queries that
+    # arrive before it finishes simply rerank on base scores.
+    app.state.reranker_warmup_task = None
+    if getattr(settings, "enable_cross_encoder_warmup", True):
+        # Import order must match execution_engine/retrieval_agents exactly. The model is
+        # memoised with lru_cache on the module, so resolving a different module object
+        # here would warm a cache the query path never reads.
+        try:
+            from novus_shared.reranker import warm_cross_encoder
+        except ImportError:
+            from reranker import warm_cross_encoder  # type: ignore
+        app.state.reranker_warmup_task = asyncio.create_task(warm_cross_encoder())
+    
     yield
     
     # Shutdown
     logger.info("Shutting down Query Service")
+    warmup_task = getattr(app.state, "reranker_warmup_task", None)
+    if warmup_task and not warmup_task.done():
+        warmup_task.cancel()
+    
     try:
         if hasattr(app.state, 'weaviate_client') and app.state.weaviate_client:
             app.state.weaviate_client.close()
@@ -225,6 +318,13 @@ def create_app() -> FastAPI:
         lifespan=lifespan
     )
 
+    try:
+        from novus_shared import setup_otel, instrument_fastapi
+        setup_otel(settings.service_name)
+        instrument_fastapi(app)
+    except ImportError:
+        pass
+
     # Add CORS middleware
     if settings.enable_cors:
         app.add_middleware(
@@ -255,7 +355,7 @@ def create_app() -> FastAPI:
         # Check Weaviate connection
         try:
             if app.state.weaviate_client:
-                ready = app.state.weaviate_client.is_ready()
+                ready = await asyncio.to_thread(app.state.weaviate_client.is_ready)
                 components["weaviate"] = "healthy" if ready else "unhealthy"
                 if not ready:
                     overall_status = "degraded"
@@ -422,7 +522,7 @@ def create_app() -> FastAPI:
             if not client:
                 return {"ready": False, "error": "Weaviate client not initialized"}
             
-            ready = client.is_ready()
+            ready = await asyncio.to_thread(client.is_ready)
             return {"ready": bool(ready)}
         except Exception as e:
             logger.error(f"Weaviate health check failed: {e}")
@@ -616,11 +716,31 @@ def create_app() -> FastAPI:
             logger.info(f"[{query_id}] Processing query for tenant {req.tenant_id}")
             logger.info(f"[{query_id}] Query: {req.query}")
             logger.debug(f"[{query_id}] Request parameters: tenant_id={req.tenant_id}, top_k={req.top_k}, "
-                        f"synthesize={req.synthesize}, debug={req.debug}, user_email={req.user_email}")
+                        f"synthesize={req.synthesize}, debug={req.debug}, user_email={req.user_email}, "
+                        f"conversation_id={req.conversation_id}")
+            
+            # Resolve follow-up questions against the conversation *before* routing.
+            #
+            # Everything downstream -- embedding, BM25, the cache key and synthesis -- reads
+            # the query off the request, so rewriting here is what makes retrieval work for
+            # a follow-up. It also fixes cache correctness for free: the cache is keyed on
+            # the query text, and a standalone query is unambiguous, whereas caching "what
+            # about the next stage?" would serve that answer to every other conversation
+            # asking the same words.
+            original_user_query = req.query
+            conversation_history = ""
+            resolved_query = None
+            if req.conversation_id:
+                retrieval_query, conversation_history, resolved_query = await _resolve_follow_up(
+                    orchestrator, req, query_id
+                )
+                req.query = retrieval_query
             
             # Route the query to determine processing plan
             logger.debug(f"[{query_id}] Starting query routing")
             plan = await router.route(req)
+            if conversation_history:
+                plan["conversation_history"] = conversation_history
             logger.info(f"[{query_id}] Query routed successfully")
             logger.debug(f"[{query_id}] Generated plan: {plan}")
             
@@ -669,6 +789,17 @@ def create_app() -> FastAPI:
                     }
                 )
             
+            # Remember this turn so the next follow-up can be resolved against it.
+            if req.conversation_id and orchestrator.conversation_memory:
+                await orchestrator.conversation_memory.append_turn(
+                    req.tenant_id,
+                    req.conversation_id,
+                    # The question the user actually typed, not the rewrite: the rewrite is
+                    # derived from it, and storing rewrites would compound drift over turns.
+                    original_user_query,
+                    result.get("synthesis") or "",
+                )
+            
             # Create response
             response = QueryResponse(
                 query=req.query,
@@ -676,7 +807,9 @@ def create_app() -> FastAPI:
                 synthesis=result.get("synthesis"),
                 metadata=result.get("metadata", {}),
                 debug_info=result.get("debug_info") if req.debug else None,
-                processing_time_ms=processing_time_ms
+                processing_time_ms=processing_time_ms,
+                conversation_id=req.conversation_id,
+                resolved_query=resolved_query,
             )
             
             rag_status_str = rag_status.value if rag_status else "disabled"

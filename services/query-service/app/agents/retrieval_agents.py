@@ -6,6 +6,7 @@ multi-modal retrieval strategies, and intelligent result ranking with comprehens
 performance monitoring and error handling.
 """
 
+import asyncio
 import logging
 import time
 from datetime import datetime, timezone
@@ -13,6 +14,13 @@ from typing import Dict, Any, List, Optional, Tuple
 
 # Import shared utilities
 from ..utils.shared_imports import BaseServiceException, ExternalServiceException, PrometheusMetrics
+
+try:
+    from novus_shared.fusion import reciprocal_rank_fusion
+    from novus_shared.reranker import rerank_with_cross_encoder
+except ImportError:  # pragma: no cover - local dev fallback
+    from fusion import reciprocal_rank_fusion  # type: ignore
+    from reranker import rerank_with_cross_encoder  # type: ignore
 
 logger = logging.getLogger(__name__)
 
@@ -274,13 +282,15 @@ class GraphAugmentedRetrieval:
                 """
                 
                 try:
-                    metadata_results = list(self.orchestrator.arango.aql.execute(
-                        aql_query,
-                        bind_vars={
-                            "chunk_id": chunk_id,
-                            "tenant_id": tenant_id
-                        }
-                    ))
+                    metadata_results = await asyncio.to_thread(
+                        lambda: list(self.orchestrator.arango.aql.execute(
+                            aql_query,
+                            bind_vars={
+                                "chunk_id": chunk_id,
+                                "tenant_id": tenant_id
+                            }
+                        ))
+                    )
                     
                     if metadata_results:
                         # Enrich result with NEW metadata structure
@@ -375,10 +385,12 @@ class GraphAugmentedRetrieval:
             import time
             search_start = time.time()
             
-            response = collection.query.near_vector(
-                near_vector=query_vector,
-                limit=top_k,
-                return_metadata=["distance", "score"]
+            response = await asyncio.to_thread(
+                lambda: collection.query.near_vector(
+                    near_vector=query_vector,
+                    limit=top_k,
+                    return_metadata=["distance", "score"]
+                )
             )
             
             search_duration = time.time() - search_start
@@ -449,13 +461,15 @@ class GraphAugmentedRetrieval:
                 """
                 
                 try:
-                    arango_results = self.orchestrator.arango.aql.execute(
-                        aql_query,
-                        bind_vars={
-                            "@rel_collection": "relationship_metadata",
-                            "@chunk_collection": "chunk_metadata", 
-                            "chunk_id": chunk_id  # Use plain chunk_id without collection prefix
-                        }
+                    arango_results = await asyncio.to_thread(
+                        lambda: list(self.orchestrator.arango.aql.execute(
+                            aql_query,
+                            bind_vars={
+                                "@rel_collection": "relationship_metadata",
+                                "@chunk_collection": "chunk_metadata",
+                                "chunk_id": chunk_id  # Use plain chunk_id without collection prefix
+                            }
+                        ))
                     )
                     
                     for arango_result in arango_results:
@@ -515,13 +529,15 @@ class GraphAugmentedRetrieval:
                         }
                 """
                 try:
-                    doc_results = self.orchestrator.arango.aql.execute(
-                        aql_query,
-                        bind_vars={
-                            "@chunk_collection": "chunk_metadata",
-                            "@doc_collection": "document_metadata",
-                            "chunk_id": chunk_id
-                        }
+                    doc_results = await asyncio.to_thread(
+                        lambda: list(self.orchestrator.arango.aql.execute(
+                            aql_query,
+                            bind_vars={
+                                "@chunk_collection": "chunk_metadata",
+                                "@doc_collection": "document_metadata",
+                                "chunk_id": chunk_id
+                            }
+                        ))
                     )
                     
                     for doc_result in doc_results:
@@ -559,36 +575,28 @@ class GraphAugmentedRetrieval:
                                 vector_results: List[Dict[str, Any]],
                                 expanded_results: List[Dict[str, Any]],
                                 document_contexts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Combine and rank all results by relevance"""
+        """Combine ranked lists using Reciprocal Rank Fusion."""
         try:
-            all_results = []
-            
-            # Add vector results with boost
             for result in vector_results:
-                result["final_score"] = result.get("score", 0.5) * 1.0  # No boost for original
                 result["result_type"] = "primary_vector"
-                all_results.append(result)
-            
-            # Add expanded results with slight penalty for distance
             for result in expanded_results:
-                distance_penalty = 0.9 ** result.get("path_distance", 1)
-                result["final_score"] = result.get("score", 0.5) * 0.8 * distance_penalty
                 result["result_type"] = "graph_expanded"
-                all_results.append(result)
-            
-            # Add document contexts with moderate score
             for result in document_contexts:
-                result["final_score"] = 0.6
                 result["result_type"] = "document_context"
-                all_results.append(result)
-            
-            # Sort by final score and limit
-            all_results.sort(key=lambda x: x.get("final_score", 0), reverse=True)
-            
-            # Limit total results
-            max_results = 20
-            return all_results[:max_results]
-            
+
+            # Graph results keep distance ordering so RRF ranks closer hops higher
+            ordered_expanded = sorted(
+                expanded_results, key=lambda r: r.get("path_distance", 1)
+            )
+
+            ranked_lists = [
+                lst for lst in (vector_results, ordered_expanded, document_contexts) if lst
+            ]
+            if not ranked_lists:
+                return []
+
+            return reciprocal_rank_fusion(ranked_lists, top_n=20)
+
         except Exception as e:
             logger.error(f"Result combination and ranking failed: {e}")
             return vector_results
@@ -753,11 +761,13 @@ class MultimodalRetrieval:
                         import time
                         search_start = time.time()
                         
-                        response = collection.query.near_vector(
-                            near_vector=query_vector,
-                            limit=fetch_limit,
-                            return_metadata=["distance", "score"],
-                            filters=where_filter
+                        response = await asyncio.to_thread(
+                            lambda: collection.query.near_vector(
+                                near_vector=query_vector,
+                                limit=fetch_limit,
+                                return_metadata=["distance", "score"],
+                                filters=where_filter
+                            )
                         )
                         
                         search_duration = time.time() - search_start
@@ -853,13 +863,15 @@ class MultimodalRetrieval:
                 """
                 
                 try:
-                    metadata_results = list(self.orchestrator.arango.aql.execute(
-                        aql_query,
-                        bind_vars={
-                            "chunk_id": chunk_id,
-                            "tenant_id": tenant_id
-                        }
-                    ))
+                    metadata_results = await asyncio.to_thread(
+                        lambda: list(self.orchestrator.arango.aql.execute(
+                            aql_query,
+                            bind_vars={
+                                "chunk_id": chunk_id,
+                                "tenant_id": tenant_id
+                            }
+                        ))
+                    )
                     
                     if metadata_results:
                         # Enrich result with ML metadata
@@ -1026,7 +1038,28 @@ class SemanticReranker:
             return context
     
     async def _rerank_results(self, query: str, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Rerank results using multiple semantic factors"""
+        """
+        Rerank results with a cross-encoder, falling back to heuristic scoring.
+
+        The cross-encoder gives true query-document relevance; the heuristic
+        factors below only run when the model is unavailable.
+        """
+        if not results:
+            return results
+
+        try:
+            reranked = await rerank_with_cross_encoder(
+                query, results, content_key="text"
+            )
+            if reranked and reranked[0].get("cross_encoder_score") is not None:
+                return reranked
+        except Exception as e:
+            logger.warning(f"Cross-encoder rerank unavailable, using heuristics: {e}")
+
+        return await self._heuristic_rerank(query, results)
+
+    async def _heuristic_rerank(self, query: str, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Legacy multi-factor heuristic reranking (cross-encoder fallback)."""
         try:
             # Calculate enhanced scores for each result with metadata-aware boosting
             for result in results:
@@ -1219,10 +1252,31 @@ class ContextAssembler:
     def __init__(self, orchestrator):
         self.orchestrator = orchestrator
         self.name = "ContextAssembler"
-    
+        self._parent_expander = None
+
+    def _get_parent_expander(self):
+        """
+        Lazily build the expander so this path matches the LangGraph one.
+
+        Without it, disabling LangGraph would quietly turn small-to-big retrieval
+        off: chunks are sized for matching, not for answering, so the legacy path
+        would synthesise from symptom-only passages.
+        """
+        if self._parent_expander is None:
+            from ..graph.parent_expansion import ParentExpander
+
+            self._parent_expander = ParentExpander(
+                self.orchestrator, self.orchestrator.settings
+            )
+        return self._parent_expander
+
     async def run(self, context: Dict[str, Any]) -> Dict[str, Any]:
         """Assemble final context for synthesis"""
         try:
+            # Widen the top hits to their parent sections first, so assembly and
+            # synthesis both see the full section rather than the matched snippet.
+            context = await self._get_parent_expander().expand(context)
+
             results = context.get("retrieval_results", [])
             query = context.get("query", "")
             

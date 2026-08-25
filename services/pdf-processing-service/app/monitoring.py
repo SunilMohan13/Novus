@@ -170,6 +170,21 @@ class PDFProcessingMetrics:
             ['tenant_id'],
             buckets=[0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 300.0, float('inf')]
         )
+        
+        # Liveness signals, scraped by the container healthcheck.
+        #
+        # A live process is not the same as a working worker: the loop can be
+        # wedged or the consumer detached while the process is perfectly healthy,
+        # which is exactly the state a process-existence check calls "up".
+        self.worker_ready = Gauge(
+            'pdf_processing_worker_ready',
+            '1 once the worker has initialised its models, consumer and producer'
+        )
+        
+        self.worker_heartbeat = Gauge(
+            'pdf_processing_worker_heartbeat_timestamp_seconds',
+            'Unix timestamp of the last poll-loop heartbeat'
+        )
     
     def __enter__(self):
         """Context manager entry"""
@@ -562,6 +577,16 @@ def record_queue_wait_time(tenant_id: str, wait_time: float):
     """Record queue wait time"""
     metrics = get_metrics()
     metrics.queue_wait_time.labels(tenant_id=tenant_id).observe(wait_time)
+
+
+def mark_worker_ready(ready: bool = True):
+    """Publish worker readiness for the container healthcheck."""
+    get_metrics().worker_ready.set(1 if ready else 0)
+
+
+def record_worker_heartbeat():
+    """Stamp the current time as the last successful loop iteration."""
+    get_metrics().worker_heartbeat.set(time.time())
 
 
 # Compatibility functions for the optimized PDF processor

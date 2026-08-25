@@ -5,6 +5,7 @@ This module provides comprehensive query orchestration with multi-database integ
 enhanced retrieval capabilities, and intelligent response synthesis for RAG systems.
 """
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import Dict, Any, List, Optional
@@ -12,10 +13,9 @@ from urllib.parse import urlparse
 
 import weaviate
 from arango import ArangoClient
-from opensearchpy import OpenSearch
 
 from ..config import Settings
-from ..agents.query_analyzer import QueryUnderstandingAgent, RouterAgent
+from ..agents.query_analyzer import QueryUnderstandingAgent
 from llm_service.exports import get_llm
 from ..agents.metadata_aware_router import MetadataAwareQueryRouter
 from ..agents.retrieval_agents import (
@@ -27,7 +27,12 @@ from ..agents.retrieval_agents import (
 )
 
 # Import shared utilities
-from ..utils.shared_imports import BaseServiceException, ExternalServiceException, PrometheusMetrics
+from ..utils.shared_imports import (
+    BaseServiceException,
+    ExternalServiceException,
+    PrometheusMetrics,
+    get_weaviate_auth,
+)
 
 # Constants
 ERROR_MESSAGE = "I apologize, but I encountered an error while processing your query."
@@ -48,7 +53,6 @@ class Orchestrator:
         metrics: Optional Prometheus metrics instance
         weaviate: Weaviate vector database client
         arango: ArangoDB graph database client
-        os: OpenSearch full-text search client
     """
     
     def __init__(self, settings: Settings, metrics: Optional[PrometheusMetrics] = None):
@@ -65,7 +69,6 @@ class Orchestrator:
         # Database clients
         self.weaviate = None
         self.arango = None
-        self.os = None
         
         # Enhanced agents for comprehensive RAG
         self._enhanced_pipeline: List[Any] = []
@@ -80,11 +83,17 @@ class Orchestrator:
         # Parallel retrieval optimizer
         self.parallel_optimizer = None
         
-        # Query result cache (saves 100% time for repeat queries)
+        # Query result cache (Redis when available, otherwise in-memory fallback)
+        self.redis_cache = None
+        # Short-term conversation memory, enabling follow-up questions to be understood.
+        self.conversation_memory = None
         self.query_cache: Dict[str, tuple[Dict[str, Any], float]] = {}
         self.query_cache_ttl = settings.cache_ttl  # From config (default: 3600s)
         self.query_cache_hits = 0
         self.query_cache_misses = 0
+
+        # LangGraph execution engine
+        self.langgraph_engine = None
         
         # Performance tracking
         self.query_stats = {
@@ -108,6 +117,9 @@ class Orchestrator:
                 grpc_host=host,
                 grpc_port=50051,
                 grpc_secure=False,
+                auth_credentials=get_weaviate_auth(
+                    getattr(self.settings, "weaviate_api_key", None)
+                ),
             )
         except Exception:
             self.weaviate = None
@@ -117,13 +129,6 @@ class Orchestrator:
             username=self.settings.arango_username, 
             password=self.settings.arango_password
         )
-        self.os = OpenSearch(self.settings.opensearch_url)
-        
-        # Reduce noisy OpenSearch warnings for missing indices
-        try:
-            logging.getLogger("opensearch").setLevel(logging.ERROR)
-        except Exception:
-            pass
         
         # Build enhanced RAG pipeline with metadata-aware routing
         self._enhanced_pipeline = [
@@ -151,6 +156,53 @@ class Orchestrator:
         # Initialize agent pipeline manager
         from ..agents.pipeline_orchestrator import AgentPipelineManager
         self.pipeline_manager = AgentPipelineManager(self)
+
+        # Initialize Redis-backed cache when configured
+        if getattr(self.settings, "redis_url", None):
+            try:
+                import redis.asyncio as aioredis
+
+                try:
+                    from novus_shared.cache import RedisCache
+                except ImportError:
+                    from cache import RedisCache  # type: ignore
+
+                redis_client = aioredis.from_url(
+                    self.settings.redis_url,
+                    decode_responses=False,
+                )
+                self.redis_cache = RedisCache(
+                    redis_client,
+                    prefix="novus-query",
+                    default_ttl=self.settings.cache_ttl,
+                )
+                logger.info("Redis query cache initialized")
+
+                # Conversation memory shares the connection: it is the same Redis, and a
+                # second pool would double connections for a few small keys.
+                from .conversation_memory import ConversationMemory
+
+                self.conversation_memory = ConversationMemory(
+                    redis_client,
+                    max_turns=getattr(self.settings, "conversation_max_turns", 6),
+                    ttl_seconds=getattr(self.settings, "conversation_ttl_seconds", 24 * 3600),
+                )
+                logger.info("Conversation memory initialized (multi-turn follow-ups enabled)")
+            except Exception as exc:
+                logger.warning("Redis cache unavailable, using in-memory cache: %s", exc)
+
+        if self.conversation_memory is None:
+            logger.warning(
+                "Conversation memory unavailable (no redis_url); follow-up questions will "
+                "be treated as standalone queries"
+            )
+
+        # Initialize LangGraph Dynamic Execution Engine
+        if self.settings.enable_langgraph:
+            from ..graph import DynamicExecutionEngine
+
+            self.langgraph_engine = DynamicExecutionEngine(self, self.settings)
+            logger.info("LangGraph DynamicExecutionEngine initialized")
         
         logging.info("Orchestrator initialized with enhanced RAG capabilities, metadata-aware routing, parallel retrieval, and optimized pipeline")
 
@@ -166,7 +218,7 @@ class Orchestrator:
         
         # Check query cache if enabled (saves 100% time for repeat queries)
         if self.settings.enable_query_caching:
-            cached_result = self._get_cached_query_result(query, tenant_id)
+            cached_result = await self._get_cached_query_result(query, tenant_id)
             if cached_result:
                 logger.info(f"[CACHE HIT] Returning cached result for query: '{query[:50]}...'")
                 self.query_cache_hits += 1
@@ -174,12 +226,21 @@ class Orchestrator:
             else:
                 logger.debug(f"[CACHE MISS] Processing query: '{query[:50]}...'")
                 self.query_cache_misses += 1
+
+        if self.settings.enable_langgraph and self.langgraph_engine:
+            try:
+                result = await self.langgraph_engine.execute(plan)
+                if self.settings.enable_query_caching and result:
+                    await self._cache_query_result(query, tenant_id, result)
+                return result
+            except Exception as exc:
+                logger.warning("LangGraph execution failed, falling back to legacy pipeline: %s", exc)
         
         result = await self._execute_enhanced_pipeline(plan, start_time)
         
         # Cache result if enabled
         if self.settings.enable_query_caching and result:
-            self._cache_query_result(query, tenant_id, result)
+            await self._cache_query_result(query, tenant_id, result)
         
         return result
     
@@ -231,7 +292,11 @@ class Orchestrator:
                         synthesis_input = {"sections": [{"chunks": context["retrieval_results"]}]}
                     
                     # Generate comprehensive answer
-                    answer = self._generate_enhanced_answer(query, synthesis_input)
+                    answer = await self._generate_enhanced_answer(
+                        query,
+                        synthesis_input,
+                        conversation_history=plan.get("conversation_history", ""),
+                    )
                     
                 except Exception as e:
                     logging.error(f"Enhanced synthesis failed: {e}")
@@ -344,7 +409,12 @@ class Orchestrator:
         return context
     
     
-    def _generate_enhanced_answer(self, query: str, assembled_context: Dict[str, Any]) -> str:
+    async def _generate_enhanced_answer(
+        self,
+        query: str,
+        assembled_context: Dict[str, Any],
+        conversation_history: str = "",
+    ) -> str:
         """Generate comprehensive answer using assembled context and consolidated LLM provider."""
         try:
             # Use our consolidated LLM provider instead of direct OpenAI
@@ -355,8 +425,19 @@ class Orchestrator:
             # Build comprehensive prompt from assembled context
             context_text = self._build_context_from_assembly(assembled_context)
             
+            # The conversation is supplied for continuity of phrasing only. It is stated
+            # explicitly as not being a source of facts, because prior answers are model
+            # output: treating them as evidence lets an early mistake harden into a
+            # premise that later turns build on.
+            history_block = ""
+            if conversation_history:
+                history_block = f"""
+                Earlier conversation (for resolving what the user is referring to, NOT a source of facts):
+                {conversation_history}
+"""
+            
             prompt = f"""Based on the following comprehensive context, provide a clear, detailed, and user-friendly answer to the user's question.
-
+{history_block}
                 Context Information:
                 {context_text}
 
@@ -367,12 +448,16 @@ class Orchestrator:
                 2. Uses only the relevant information from the context
                 3. Excludes any mention of sources, references, or citations
                 4. Is clear and well-structured
+                5. Reads as a natural continuation of the conversation above, if any
+                6. States plainly when the context does not contain the answer, instead of
+                   relying on the earlier conversation to fill the gap
 
                 Answer:"""
 
             # Use LangChain LLM (supports both Azure and OpenAI)
             try:
-                response = llm.invoke(prompt)
+                # Sync LangChain clients block the event loop; offload them
+                response = await asyncio.to_thread(lambda: llm.invoke(prompt))
                 if hasattr(response, 'content'):
                     return response.content
                 else:
@@ -413,61 +498,84 @@ class Orchestrator:
             logging.error(f"Context building failed: {e}")
             return "Context assembly error"
 
-    def _fuse_hybrid_results(self, v: List[Dict[str, Any]], g: List[Dict[str, Any]], k: int) -> List[Dict[str, Any]]:
-        # Combine vector and graph results, prefer vector, then graph context
-        combined = v[:50] + g[:20]
-        scored = []
-        for item in combined:
-            if item["source"] == "weaviate":
-                score = 1.0
-            else:
-                score = 0.7
-            scored.append((score, item))
-        scored.sort(key=lambda x: x[0], reverse=True)
-        return [it for _, it in scored[:k]]
-
     def _get_query_cache_key(self, query: str, tenant_id: str) -> str:
         """Generate cache key for a query"""
         import hashlib
         combined = f"{tenant_id}:{query.lower().strip()}"
         return hashlib.md5(combined.encode()).hexdigest()
     
-    def _get_cached_query_result(self, query: str, tenant_id: str) -> Optional[Dict[str, Any]]:
+    async def _get_cached_query_result(self, query: str, tenant_id: str) -> Optional[Dict[str, Any]]:
         """Get cached query result if available and not expired"""
         cache_key = self._get_query_cache_key(query, tenant_id)
-        
+
+        if self.redis_cache:
+            try:
+                cached = await self.redis_cache.get("query", cache_key)
+                if cached is not None:
+                    return cached
+            except Exception as exc:
+                logger.warning("Redis cache get failed: %s", exc)
+
         if cache_key in self.query_cache:
             result, timestamp = self.query_cache[cache_key]
-            
-            # Check if cache entry is still valid
             import time
             if time.time() - timestamp < self.query_cache_ttl:
                 return result
-            else:
-                # Remove expired entry
-                del self.query_cache[cache_key]
-        
+            del self.query_cache[cache_key]
+
         return None
     
-    def _cache_query_result(self, query: str, tenant_id: str, result: Dict[str, Any]):
+    @staticmethod
+    def _is_cacheable_result(result: Dict[str, Any]) -> bool:
+        """Only cache successful, non-empty results.
+
+        Caching a 0-result or error response poisons the cache: a later identical
+        query returns the empty answer for the whole TTL, hiding recovery once the
+        documents are actually indexed. Retrieval count is the source of truth, with
+        the results list as a fallback when the count is absent.
+        """
+        if not result or result.get("error"):
+            return False
+        count = result.get("retrieval_count")
+        if count is None:
+            count = len(result.get("results") or [])
+        return count > 0
+
+    async def _cache_query_result(self, query: str, tenant_id: str, result: Dict[str, Any]):
         """Cache a query result for future reuse"""
         import time
-        
+
+        if not self._is_cacheable_result(result):
+            logger.debug(
+                "Skipping cache for empty/error result: '%s...'", query[:50]
+            )
+            return
+
         cache_key = self._get_query_cache_key(query, tenant_id)
-        
-        # Limit cache size to prevent memory issues
+
+        if self.redis_cache:
+            try:
+                await self.redis_cache.set(
+                    "query",
+                    cache_key,
+                    result,
+                    ttl=self.query_cache_ttl,
+                )
+                return
+            except Exception as exc:
+                logger.warning("Redis cache set failed, using in-memory fallback: %s", exc)
+
         max_cache_size = 500
         if len(self.query_cache) >= max_cache_size:
-            # Remove oldest 10% of entries
             sorted_entries = sorted(
                 self.query_cache.items(),
-                key=lambda x: x[1][1]  # Sort by timestamp
+                key=lambda x: x[1][1]
             )
             num_to_remove = max_cache_size // 10
             for key, _ in sorted_entries[:num_to_remove]:
                 del self.query_cache[key]
             logger.info(f"Query cache cleanup: removed {num_to_remove} entries")
-        
+
         self.query_cache[cache_key] = (result, time.time())
         logger.debug(f"Cached query result: '{query[:50]}...'")
     
@@ -478,6 +586,7 @@ class Orchestrator:
         
         return {
             "cache_enabled": self.settings.enable_query_caching,
+            "cache_backend": "redis" if self.redis_cache else "memory",
             "total_entries": len(self.query_cache),
             "cache_hits": self.query_cache_hits,
             "cache_misses": self.query_cache_misses,
@@ -516,13 +625,4 @@ class Orchestrator:
                 logger.info("ArangoDB client closed successfully")
         except Exception as e:
             logger.warning(f"Error closing ArangoDB client: {e}")
-        
-        try:
-            # Close OpenSearch connection
-            if hasattr(self.os, 'close'):
-                self.os.close()
-                self.os = None
-                logger.info("OpenSearch client closed successfully")
-        except Exception as e:
-            logger.warning(f"Error closing OpenSearch client: {e}")
 

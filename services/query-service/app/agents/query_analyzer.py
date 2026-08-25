@@ -10,7 +10,7 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
-from .base import AsyncAgent, Agent
+from .base import AsyncAgent
 
 # Import get_llm from llm-service (mounted at /app/llm_service)
 from llm_service.exports import get_llm
@@ -105,10 +105,14 @@ class QueryUnderstandingAgent(AsyncAgent):
                         )
                         # langchain interface - handle both sync and async invoke
                         try:
-                            rewritten = llm.invoke(prompt)  # type: ignore[attr-defined]
-                            
-                            # Check if the result is awaitable
                             import asyncio
+
+                            # Sync LangChain clients block the event loop; offload them
+                            rewritten = await asyncio.to_thread(
+                                lambda: llm.invoke(prompt)  # type: ignore[attr-defined]
+                            )
+
+                            # Check if the result is awaitable
                             if asyncio.iscoroutine(rewritten):
                                 rewritten = await rewritten
                             
@@ -150,41 +154,3 @@ class QueryUnderstandingAgent(AsyncAgent):
             if t in q.lower():
                 return t
         return None
-
-
-class RouterAgent(Agent):
-    name = "router"
-
-    def run(self, context: Dict[str, Any]) -> Dict[str, Any]:
-        parsed = context.get("parsed", {})
-        intent = parsed.get("intent")
-        resolution = context.get("plan", {}).get("resolution", {}) if context.get("plan") else {}
-        physical = resolution.get("physical_collection") or "DocChunk"
-        recipe = {
-            "use_vector": True,
-            "use_sparse": bool(parsed.get("error_code")),
-            "use_graph": bool(parsed.get("device")) or intent in ("troubleshooting", "complex"),
-            "collections": self._decide_collections(parsed, physical),
-            "graph_hops": 2 if intent in ("troubleshooting", "complex") else 1,
-            "need_rerank": True,
-        }
-        context["retrieval_recipe"] = recipe
-        return context
-
-    def _decide_collections(self, parsed: Dict[str, Any], physical: str):
-        # Always include resolved physical collection first (e.g., DocChunk)
-        base = [physical]
-        intent = parsed.get("intent")
-        # Optionally add semantic variants if they differ from physical
-        if intent in ("overview",) and physical.lower() != "devicesummary":
-            base.append("DeviceSummary")
-        if intent in ("procedural", "troubleshooting") and physical.lower() != "devicedocument":
-            base.append("DeviceDocument")
-        # Deduplicate preserving order
-        seen = set()
-        ordered = []
-        for c in base:
-            if c not in seen:
-                ordered.append(c)
-                seen.add(c)
-        return ordered

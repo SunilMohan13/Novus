@@ -1,0 +1,90 @@
+# syntax=docker/dockerfile:1.7
+#
+# novus-python-ai-base — shared CPU-only PyTorch layer.
+#
+# Why this image exists
+# --------------------
+# embedding-service, query-service, pdf-processing-service and (previously)
+# upload-service each installed torch independently. Installing `torch==2.13.0`
+# from the default PyPI index resolves to the CUDA build, which drags in ~15
+# `nvidia-*` wheels plus triton:
+#
+#     nvidia/   2.9 GB
+#     triton/   652 MB
+#     cuda/      27 MB
+#     torch/    914 MB
+#
+# Nothing in Novus allocates a GPU (no `deploy.resources.reservations.devices`
+# anywhere in docker-compose.yaml), so all of that is dead weight. The CPU wheel
+# is 155 MB compressed and carries no nvidia payload at all.
+#
+# Pinning `+cpu` explicitly rather than relying on index precedence is
+# deliberate: pip pools --index-url and --extra-index-url and picks the highest
+# version, and a local version segment ("+cpu") sorts above the bare "2.13.0"
+# on PyPI. Naming it in the pin makes the resolution deterministic instead of
+# dependent on that ordering rule, so a future pip cannot silently reintroduce
+# the CUDA build.
+#
+# torchvision is here for the same reason, and it is not optional. docling depends
+# on it (Layout and TableFormer call torchvision::nms), and if it is left to resolve
+# transitively from PyPI it installs the CUDA build. A CUDA torchvision against a CPU
+# torch does import, then fails at first use with:
+#
+#     RuntimeError: operator torchvision::nms does not exist
+#
+# i.e. every document containing a table or needing layout analysis fails at runtime,
+# not at build time. Installing it here from the CPU index, matched to torch, means
+# the requirement is already satisfied when a service installs docling and pip leaves
+# it alone.
+#
+# Only torch/torchvision live here. transformers is deliberately NOT shared: docling
+# pulls docling-core[chunking], which caps transformers at 5.8.1, while the other
+# services run 5.14.1. Forcing a single version here would either break Docling
+# table extraction or hold the other services back.
+FROM python:3.12-slim
+
+# torchvision's version is tied to torch's; 0.28.0 is the release that pairs with
+# torch 2.13.0. Bumping one without the other reintroduces the ABI mismatch above.
+ARG TORCH_VERSION=2.13.0
+ARG TORCHVISION_VERSION=0.28.0
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# The assertion is the point of this layer: if torch.version.cuda is ever
+# non-None the image has silently regained ~3.6 GB, and we want the build to
+# fail rather than ship it.
+#
+# The install and the cleanup must share one layer. A `rm` in a later layer only
+# records a whitespace deletion in that layer's diff -- the bytes stay in the
+# earlier layer and the image does not get any smaller. Splitting these would
+# make the strip below purely cosmetic.
+#
+# Only torch's bundled test suite and benchmark utilities are stripped.
+#
+# torch/include is deliberately NOT removed, though it looks like an obvious ~130MB
+# win. Docling runs its layout and TableFormer models through torch.compile, and
+# torch._inductor compiles fused kernels at first inference against
+# torch/csrc/inductor/cpp_prefix.h. Deleting the headers turns every PDF conversion
+# into:
+#
+#     fatal error: torch/csrc/inductor/cpp_prefix.h: No such file or directory
+#
+# and it fails at runtime, in the worker, not in this build. The headers are a runtime
+# dependency for anything that calls torch.compile, which is why this image keeps them.
+RUN pip install --no-cache-dir \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        "torch==${TORCH_VERSION}+cpu" \
+        "torchvision==${TORCHVISION_VERSION}+cpu" \
+    && python -c "import torch, sys; \
+assert torch.version.cuda is None, 'CUDA build leaked in: %s' % torch.version.cuda; \
+assert not torch.cuda.is_available(); \
+print('torch', torch.__version__, 'cpu-only OK')" \
+    && python -c "import torch, torchvision; \
+assert torch.ops.torchvision.nms is not None; \
+print('torchvision', torchvision.__version__, 'nms operator OK')" \
+    && rm -rf /usr/local/lib/python3.12/site-packages/torch/test \
+              /usr/local/lib/python3.12/site-packages/torch/utils/benchmark \
+    && find /usr/local/lib/python3.12/site-packages -type d -name "__pycache__" -prune -exec rm -rf {} +

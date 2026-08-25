@@ -36,11 +36,11 @@ class Settings(BaseSettings):
     
     # Service URLs
     weaviate_url: str = Field(..., description="Weaviate vector database URL")
+    weaviate_api_key: Optional[str] = Field(default=None, description="Weaviate API key")
     arango_url: str = Field(..., description="ArangoDB URL")
     arango_username: str = Field(..., description="ArangoDB username")
     arango_password: str = Field(..., description="ArangoDB password")
     arango_database: str = Field(..., description="ArangoDB database name")
-    opensearch_url: str = Field(..., description="OpenSearch/Elasticsearch URL")
     collection_registry_url: str = Field(..., description="Collection registry service URL")
     
     # OpenAI configuration (Enterprise) - for embeddings
@@ -106,6 +106,61 @@ class Settings(BaseSettings):
     enable_enhanced_error_handling: bool = Field(default=True, description="Enable enhanced error handling")
     enable_optimized_pipeline: bool = Field(default=True, description="Enable optimized agent pipeline execution")
     
+    # LangGraph Intelligent Query Engine
+    enable_langgraph: bool = Field(default=True, description="Enable LangGraph Dynamic Execution Engine")
+    sparse_retriever_backend: str = Field(
+        default="weaviate",
+        description="Sparse retrieval backend (only 'weaviate' native BM25 is supported)",
+    )
+    max_critic_iterations: int = Field(
+        default=2,
+        description="Maximum critic replan loops before returning",
+    )
+    # Wall-clock ceiling for the whole pipeline. The critic loop re-runs retrieval,
+    # rerank, expansion and synthesis on every replan, so iteration count alone does
+    # not bound latency. Once the remaining time is less than another pass would take,
+    # the loop stops and returns the best answer it already has -- a good-enough answer
+    # in time beats a better one the client has already given up waiting for.
+    # Must stay comfortably below the api-gateway query_timeout (120s).
+    query_budget_seconds: float = Field(
+        default=60.0,
+        description="Wall-clock budget for one query; 0 disables the budget",
+    )
+    slow_query_seconds: float = Field(
+        default=10.0,
+        description="Log the per-stage timing breakdown at WARNING above this duration",
+    )
+
+    # Small-to-big retrieval: match on tight chunks, then widen the top hits to
+    # their parent section before synthesis so the fix is in context, not just the
+    # symptom. Requires parent_chunk_id in the Weaviate schema.
+    enable_parent_expansion: bool = Field(
+        default=True,
+        description="Expand top reranked chunks to their parent section before synthesis",
+    )
+    parent_expansion_top_k: int = Field(
+        default=5,
+        description="How many top results to expand; the rest stay as retrieved",
+    )
+
+    # Redis (optional — used for query result caching and conversation memory)
+    redis_url: Optional[str] = Field(default=None, description="Redis connection URL for query caching")
+
+    # Conversation memory (multi-turn follow-up support). Requires redis_url.
+    # The window is deliberately small: only the last few turns are needed to resolve a
+    # reference, and a longer window makes the rewrite prompt slower and more likely to
+    # drag in an unrelated earlier topic.
+    conversation_max_turns: int = Field(
+        default=6, description="Number of recent turns retained per conversation"
+    )
+    conversation_ttl_seconds: int = Field(
+        default=24 * 3600, description="Conversation memory TTL in seconds"
+    )
+    enable_cross_encoder_warmup: bool = Field(
+        default=True,
+        description="Load the reranker model at startup instead of on the first query",
+    )
+
     # Metadata-Aware Routing Configuration
     enable_metadata_routing: bool = Field(default=True, description="Enable ML metadata-aware query routing")
     metadata_cache_ttl: int = Field(default=300, description="Metadata cache TTL in seconds (5 minutes)")
@@ -113,6 +168,26 @@ class Settings(BaseSettings):
     metadata_domain_boost: float = Field(default=0.2, description="Score boost for domain matches")
     metadata_entity_boost: float = Field(default=0.1, description="Score boost per entity match")
     
+    @field_validator('parent_expansion_top_k')
+    @classmethod
+    def validate_parent_expansion_top_k(cls, v: int) -> int:
+        """Bound expansion so one query cannot pull in an unbounded amount of text."""
+        if v < 0:
+            raise ValueError("parent_expansion_top_k must be non-negative")
+        if v > 20:
+            raise ValueError("parent_expansion_top_k above 20 will overflow the synthesis context")
+        return v
+
+    @field_validator('max_critic_iterations')
+    @classmethod
+    def validate_max_critic_iterations(cls, v: int) -> int:
+        """Validate critic iteration limit."""
+        if v < 0:
+            raise ValueError("max_critic_iterations must be non-negative")
+        if v > 5:
+            raise ValueError("max_critic_iterations cannot exceed 5")
+        return v
+
     @field_validator('top_k', 'dense_k', 'sparse_k')
     @classmethod
     def validate_k_values(cls, v: int) -> int:

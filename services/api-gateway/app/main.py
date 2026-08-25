@@ -21,10 +21,17 @@ from fastapi import FastAPI, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-from passlib.context import CryptContext
 from pydantic import BaseModel, Field
 
-from .security import verify_token, create_access_token
+from .passwords import PasswordHasher
+
+from .security import (
+    verify_token,
+    create_access_token,
+    get_current_user,
+    get_current_user_email,
+    get_current_tenant_id,
+)
 from .settings import get_settings
 
 # Import shared utilities
@@ -41,6 +48,18 @@ except ImportError:
     from logging_config import setup_logging
     from prometheus_metrics import PrometheusMetrics, timed_operation
     from exceptions import BaseServiceException, ValidationException, AuthenticationException
+
+try:
+    from novus_shared.weaviate_auth import weaviate_auth_headers
+except ImportError:
+    from weaviate_auth import weaviate_auth_headers  # type: ignore
+
+try:
+    from novus_shared import setup_otel, instrument_fastapi, RedisRateLimiter
+except ImportError:
+    setup_otel = None  # type: ignore
+    instrument_fastapi = None  # type: ignore
+    RedisRateLimiter = None  # type: ignore
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +175,7 @@ async def lifespan(app: FastAPI):
     app.state.http_client = http_client
     
     # Initialize password context
-    pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+    pwd_context = PasswordHasher()
     app.state.pwd_context = pwd_context
     
     # Initialize database connection
@@ -170,6 +189,22 @@ async def lifespan(app: FastAPI):
     app.state.db = db
     app.state.users = db["users"]
     app.state.query_history = db["query_history"]
+
+    # Redis rate limiter
+    app.state.rate_limiter = None
+    if settings.enable_rate_limiting and RedisRateLimiter is not None:
+        try:
+            import redis.asyncio as aioredis
+
+            redis_client = aioredis.from_url(settings.redis_url, decode_responses=False)
+            app.state.rate_limiter = RedisRateLimiter(
+                redis_client,
+                window_seconds=settings.rate_limit_window_seconds,
+                max_requests=settings.rate_limit_max_requests,
+            )
+            logger.info("Redis rate limiter initialized")
+        except Exception as exc:
+            logger.warning("Rate limiter unavailable: %s", exc)
     
     # Test database connection
     try:
@@ -215,6 +250,25 @@ def create_app() -> FastAPI:
         description="Authentication and routing gateway for the Novus platform",
         lifespan=lifespan
     )
+
+    if setup_otel is not None:
+        setup_otel(settings.service_name)
+        instrument_fastapi(app)
+
+    @app.middleware("http")
+    async def rate_limit_middleware(request: Request, call_next):
+        limiter = getattr(request.app.state, "rate_limiter", None)
+        if limiter and request.url.path not in ("/health", "/metrics"):
+            client_ip = request.client.host if request.client else "unknown"
+            allowed, retry_after = await limiter.is_allowed(client_ip)
+            if not allowed:
+                return Response(
+                    content=json.dumps({"detail": "Rate limit exceeded"}),
+                    status_code=429,
+                    media_type="application/json",
+                    headers={"Retry-After": str(retry_after or 60)},
+                )
+        return await call_next(request)
 
     # Add exception handlers
     @app.exception_handler(ValidationException)
@@ -426,7 +480,10 @@ def create_app() -> FastAPI:
     # Proxy endpoints
     @app.post("/upload")
     @timed_operation(get_global_metrics(), "upload_proxy")
-    async def proxy_upload(request: Request, user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def proxy_upload(
+        request: Request,
+        user: dict = Depends(get_current_user),
+    ) -> Dict[str, Any]:
         """
         Proxy upload requests to the upload service.
         
@@ -460,9 +517,10 @@ def create_app() -> FastAPI:
                 
             # Get other form data
             data = {k: v for k, v in form.items() if k != "file"}
-            
-            # Add user context
+
+            user_email = user["sub"]
             data["user_email"] = user_email
+            data["tenant_id"] = user["tenant_id"]
             
             logger.info(f"Proxying upload request for user: {user_email}")
             
@@ -496,7 +554,10 @@ def create_app() -> FastAPI:
 
     @app.post("/query")
     @timed_operation(get_global_metrics(), "query_proxy")
-    async def proxy_query(request: Request, user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def proxy_query(
+        request: Request,
+        user: dict = Depends(get_current_user),
+    ) -> Dict[str, Any]:
         """
         Proxy query requests to the query service.
         
@@ -518,16 +579,20 @@ def create_app() -> FastAPI:
             
             # Parse JSON payload
             payload = await request.json()
-            
-            # Add user context
+
+            user_email = user["sub"]
             payload["user_email"] = user_email
+            payload["tenant_id"] = user["tenant_id"]
             
             logger.info(f"Proxying query request for user: {user_email}")
             
-            # Make request to query service
+            # Make request to query service.
+            # Explicit timeout: the client default is tuned for fast proxy hops and is too
+            # short for retrieval + rerank + synthesis.
             response = await http_client.post(
                 f"{settings.query_service_url}/query",
-                json=payload
+                json=payload,
+                timeout=settings.query_timeout,
             )
             
             # Record metrics
@@ -602,7 +667,10 @@ def create_app() -> FastAPI:
 
     @app.post("/query/stream")
     @timed_operation(get_global_metrics(), "query_stream")
-    async def stream_query_synthesis(request: Request, user_email: str = Depends(verify_token)):
+    async def stream_query_synthesis(
+        request: Request,
+        user: dict = Depends(get_current_user),
+    ):
         """
         Stream synthesis response from query service as Server-Sent Events.
         
@@ -624,9 +692,10 @@ def create_app() -> FastAPI:
             
             # Parse JSON payload
             payload = await request.json()
-            
-            # Add user context and ensure synthesis is enabled
+
+            user_email = user["sub"]
             payload["user_email"] = user_email
+            payload["tenant_id"] = user["tenant_id"]
             payload["synthesize"] = True
             
             logger.info(f"Streaming query request for user: {user_email}")
@@ -640,7 +709,8 @@ def create_app() -> FastAPI:
                     logger.debug(f"Stream {stream_id}: Making request to query service")
                     response = await http_client.post(
                         f"{settings.query_service_url}/query",
-                        json=payload
+                        json=payload,
+                        timeout=settings.query_timeout,
                     )
                     
                     # Record metrics
@@ -773,10 +843,22 @@ def create_app() -> FastAPI:
                     yield f"data: {complete_json}\n\n"
                     
                 except Exception as stream_error:
-                    logger.error(f"Stream {stream_id}: Streaming error: {stream_error}")
+                    # repr, not str: httpx timeout exceptions stringify to an empty
+                    # message, which made this log say "Streaming error:" and nothing else.
+                    logger.error(
+                        f"Stream {stream_id}: Streaming error after "
+                        f"{time.time() - start_time:.1f}s: {stream_error!r}",
+                        exc_info=True,
+                    )
+                    detail = str(stream_error) or type(stream_error).__name__
+                    if isinstance(stream_error, httpx.TimeoutException):
+                        detail = (
+                            f"the query took longer than {settings.query_timeout}s "
+                            "to answer"
+                        )
                     error_json = json.dumps({
                         "type": "error",
-                        "error": f"Streaming failed: {str(stream_error)}",
+                        "error": f"Streaming failed: {detail}",
                         "stream_id": stream_id
                     })
                     yield f"data: {error_json}\n\n"
@@ -804,7 +886,7 @@ def create_app() -> FastAPI:
 
     # Weaviate inspection proxies
     @app.get("/weaviate/health")
-    async def proxy_weaviate_health(user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def proxy_weaviate_health(user_email: str = Depends(get_current_user_email)) -> Dict[str, Any]:
         """Proxy Weaviate health check."""
         try:
             http_client = app.state.http_client
@@ -815,7 +897,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=500, detail="Weaviate health check failed")
 
     @app.get("/weaviate/status")
-    async def proxy_weaviate_status(user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def proxy_weaviate_status(user_email: str = Depends(get_current_user_email)) -> Dict[str, Any]:
         """Proxy Weaviate status check."""
         try:
             http_client = app.state.http_client
@@ -828,7 +910,7 @@ def create_app() -> FastAPI:
     # Status endpoints - proxy to upload service
     @app.get("/status")
     @timed_operation(get_global_metrics(), "status_proxy")
-    async def proxy_status(user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def proxy_status(user_email: str = Depends(get_current_user_email)) -> Dict[str, Any]:
         """
         Proxy status requests to the upload service.
         
@@ -875,7 +957,7 @@ def create_app() -> FastAPI:
 
     @app.get("/status/{event_id}")
     @timed_operation(get_global_metrics(), "status_detail_proxy")
-    async def proxy_status_detail(event_id: str, user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def proxy_status_detail(event_id: str, user_email: str = Depends(get_current_user_email)) -> Dict[str, Any]:
         """
         Proxy status detail requests to the upload service.
         
@@ -923,7 +1005,7 @@ def create_app() -> FastAPI:
 
     @app.get("/datasources")
     @timed_operation(get_global_metrics(), "datasources_info")
-    async def get_datasources_info(user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def get_datasources_info(user_email: str = Depends(get_current_user_email)) -> Dict[str, Any]:
         """
         Get comprehensive information about all datasources (Weaviate and ArangoDB).
         
@@ -972,10 +1054,17 @@ def create_app() -> FastAPI:
                 }
             }
             
+            # Scoped to the Weaviate calls below; http_client is shared with
+            # internal services that must not receive the Weaviate key.
+            weaviate_headers = weaviate_auth_headers(settings.weaviate_api_key)
+
             # Fetch Weaviate information
             try:
                 # Get Weaviate schema/collections
-                weaviate_response = await http_client.get(f"{settings.weaviate_url}/v1/schema")
+                weaviate_response = await http_client.get(
+                    f"{settings.weaviate_url}/v1/schema",
+                    headers=weaviate_headers,
+                )
                 if weaviate_response.status_code == 200:
                     schema_data = weaviate_response.json()
                     collections = schema_data.get("classes", [])
@@ -996,7 +1085,8 @@ def create_app() -> FastAPI:
                             }
                             graphql_response = await http_client.post(
                                 f"{settings.weaviate_url}/v1/graphql",
-                                json=graphql_query
+                                json=graphql_query,
+                                headers=weaviate_headers,
                             )
                             if graphql_response.status_code == 200:
                                 graphql_data = graphql_response.json()
@@ -1009,7 +1099,8 @@ def create_app() -> FastAPI:
                             try:
                                 objects_response = await http_client.get(
                                     f"{settings.weaviate_url}/v1/objects",
-                                    params={"class": collection_name, "limit": 1}
+                                    params={"class": collection_name, "limit": 1},
+                                    headers=weaviate_headers,
                                 )
                                 if objects_response.status_code == 200:
                                     objects_data = objects_response.json()
@@ -1022,7 +1113,8 @@ def create_app() -> FastAPI:
                         try:
                             sample_response = await http_client.get(
                                 f"{settings.weaviate_url}/v1/objects",
-                                params={"class": collection_name, "limit": 3}
+                                params={"class": collection_name, "limit": 3},
+                                headers=weaviate_headers,
                             )
                             if sample_response.status_code == 200:
                                 sample_data = sample_response.json()
@@ -1316,7 +1408,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=500, detail="Failed to fetch datasources information")
 
     @app.get("/weaviate/collections")
-    async def proxy_weaviate_collections(user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def proxy_weaviate_collections(user_email: str = Depends(get_current_user_email)) -> Dict[str, Any]:
         """Proxy Weaviate collections list."""
         try:
             http_client = app.state.http_client
@@ -1327,7 +1419,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=500, detail="Weaviate collections check failed")
 
     @app.get("/weaviate/collections/{name}")
-    async def proxy_weaviate_collection(name: str, user_email: str = Depends(verify_token)) -> Dict[str, Any]:
+    async def proxy_weaviate_collection(name: str, user_email: str = Depends(get_current_user_email)) -> Dict[str, Any]:
         """Proxy Weaviate collection details."""
         try:
             http_client = app.state.http_client
@@ -1341,7 +1433,7 @@ def create_app() -> FastAPI:
     @app.get("/history", response_model=QueryHistoryResponse)
     @timed_operation(get_global_metrics(), "get_query_history")
     async def get_query_history(
-        user_email: str = Depends(verify_token),
+        user_email: str = Depends(get_current_user_email),
         page: int = 1,
         page_size: int = 20,
         start_date: Optional[str] = None,

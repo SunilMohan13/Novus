@@ -162,18 +162,29 @@ class EmbeddingGenerator:
             else:
                 logger.info("Embedding cache disabled")
             
-            # Pre-load local fallback models
+            # Pre-load local fallback models.
+            #
+            # Pre-loading is an optimisation, not a requirement: the fallback path loads any
+            # missing model on demand. Downloading these weights reaches out to Hugging Face,
+            # which fails on networks that inspect TLS or have no egress at all — and when
+            # that failure propagated, an unusable *fallback* took down the whole worker even
+            # though the primary provider was fine. So warn and carry on.
             if self.settings.enable_local_fallback:
                 logger.info("Local fallback enabled, pre-loading fallback models...")
-                logger.info(f"Primary fallback model: {self.settings.fallback_embedding_model}")
-                await self._load_local_model(self.settings.fallback_embedding_model)
-                logger.info("Primary fallback model pre-loaded successfully")
-                
-                # Also pre-load tertiary model if different
-                if hasattr(self.settings, 'tertiary_embedding_model') and self.settings.tertiary_embedding_model != self.settings.fallback_embedding_model:
-                    logger.info(f"Tertiary fallback model: {self.settings.tertiary_embedding_model}")
-                    await self._load_local_model(self.settings.tertiary_embedding_model)
-                    logger.info("Tertiary fallback model pre-loaded successfully")
+                preload = [self.settings.fallback_embedding_model]
+                tertiary = getattr(self.settings, 'tertiary_embedding_model', None)
+                if tertiary and tertiary != self.settings.fallback_embedding_model:
+                    preload.append(tertiary)
+
+                for model_name in preload:
+                    try:
+                        await self._load_local_model(model_name)
+                        logger.info(f"Fallback model pre-loaded successfully: {model_name}")
+                    except Exception as preload_error:
+                        logger.warning(
+                            f"Could not pre-load fallback model {model_name}: {preload_error}. "
+                            "It will be retried on first use; the primary provider is unaffected."
+                        )
             else:
                 logger.info("Local fallback disabled")
             
@@ -235,11 +246,15 @@ class EmbeddingGenerator:
                 logger.warning("No valid texts found for embedding generation")
                 return chunks
             
-            logger.info(f"Using primary model: {self.settings.primary_embedding_model}")
-            embeddings = await self._generate_batch_embeddings(
-                valid_texts, self.settings.primary_embedding_model
+            active_model = self.settings.active_embedding_model()
+            logger.info(
+                f"Using embedding provider '{self.settings.embedding_provider}' "
+                f"with model: {active_model}"
             )
-            
+            embeddings = await self._generate_batch_embeddings(
+                valid_texts, active_model
+            )
+
             # Add embeddings to chunks
             embedding_idx = 0
             for i, chunk in enumerate(chunks):
@@ -247,7 +262,7 @@ class EmbeddingGenerator:
                 if text and text.strip():
                     if embedding_idx < len(embeddings):
                         chunk['embedding'] = embeddings[embedding_idx]
-                        chunk['embedding_model'] = self.settings.primary_embedding_model
+                        chunk['embedding_model'] = active_model
                         chunk['embedding_dimensions'] = len(embeddings[embedding_idx])
                         logger.debug(f"Added embedding to chunk {i}: {len(embeddings[embedding_idx])} dimensions")
                         embedding_idx += 1
@@ -268,11 +283,19 @@ class EmbeddingGenerator:
             logger.error(f"Error: {e}")
             logger.error(f"Error type: {type(e).__name__}")
             
-            if self.settings.enable_local_fallback:
-                logger.info("Attempting fallback embedding generation...")
+            # Only fall back to the local model when the configured provider IS local.
+            # When provider == "openai", silently switching to local would poison the
+            # vector store with embeddings from a different model/space than the
+            # query-service uses, so we fail loudly instead.
+            if self.settings.embedding_provider == "local" and self.settings.enable_local_fallback:
+                logger.info("Attempting local fallback embedding generation...")
                 return await self._generate_fallback_embeddings(chunks)
             else:
-                logger.error("Local fallback disabled - cannot recover from embedding failure")
+                logger.error(
+                    "Embedding generation failed for provider "
+                    f"'{self.settings.embedding_provider}'. Cross-provider fallback is "
+                    "disabled to keep ingestion and query embeddings in the same space."
+                )
                 raise
 
     async def _initialize_projectors(self):
@@ -621,6 +644,17 @@ class EmbeddingGenerator:
             
             # Check if we have any failed embeddings that need fallback
             if failed_indices:
+                # In the strict single-provider model, OpenAI batch failures must NOT be
+                # silently backfilled with local/random vectors: doing so mixes embedding
+                # spaces within a collection. Fail loudly so retries/alerts kick in and the
+                # store stays consistent with what the query-service uses.
+                if self.settings.embedding_provider == "openai":
+                    raise ExternalServiceException(
+                        f"OpenAI embedding generation failed for {len(failed_indices)} "
+                        "texts; refusing to backfill with a different embedding model "
+                        "(embedding_provider=openai).",
+                        service_name="openai",
+                    )
                 logger.warning(f"Total failed embeddings: {len(failed_indices)}, attempting fallback generation")
                 # Generate fallback embeddings for failed texts
                 for failed_idx in failed_indices:
@@ -713,7 +747,12 @@ class EmbeddingGenerator:
                     logger.info(f"Average magnitude (first 3): {avg_magnitude:.4f}")
                 
                 logger.info(f"Generated {len(batch_embeddings_list)} embeddings in batch {current_batch}")
-            
+
+            # Project local embeddings to the shared target dimension so they occupy the
+            # SAME space the query-service produces for the local provider. Uses the
+            # Redis-backed projector cached in self.dimension_projectors.
+            all_embeddings = self._project_to_target_dimension(all_embeddings)
+
             total_duration = time.time() - start_time
             logger.info(f"=== Local embedding generation completed ===")
             logger.info(f"Total embeddings generated: {len(all_embeddings)}")
@@ -730,6 +769,44 @@ class EmbeddingGenerator:
             logger.error(f"Model: {model_name}")
             logger.error(f"Texts count: {len(texts)}")
             raise
+
+    def _project_to_target_dimension(self, embeddings: List[List[float]]) -> List[List[float]]:
+        """Project a list of embeddings to the configured target dimension.
+
+        Uses the shared, Redis-backed projector (self.dimension_projectors) so that a
+        given (source_dim -> target_dim) projection matches the one the query-service
+        loads from the same Redis cache key. No-op when projection is disabled or the
+        source already matches the target dimension.
+        """
+        if not embeddings:
+            return embeddings
+
+        if not getattr(self.settings, "enable_dimension_projection", False):
+            return embeddings
+
+        target_dim = self.settings.target_embedding_dimension
+        source_dim = len(embeddings[0])
+        if source_dim == target_dim:
+            return embeddings
+
+        projector_key = f"{source_dim}_{target_dim}"
+        projector = self.dimension_projectors.get(projector_key)
+        if projector is None:
+            logger.warning(
+                f"No projector for {projector_key}; using emergency dimension adjustment. "
+                "Local ingestion and query embeddings may not match until projectors are initialized."
+            )
+            projected: List[List[float]] = []
+            for emb in embeddings:
+                adjusted = self._emergency_dimension_adjustment(np.array(emb, dtype=np.float32), target_dim)
+                projected.append(adjusted.tolist() if hasattr(adjusted, "tolist") else list(adjusted))
+            return projected
+
+        projected = []
+        for emb in embeddings:
+            vec = projector.project(np.array(emb, dtype=np.float32))
+            projected.append(vec.tolist() if hasattr(vec, "tolist") else list(vec))
+        return projected
 
     async def _load_local_model(self, model_name: str):
         """

@@ -12,7 +12,95 @@ from weaviate.classes.config import Property, DataType, Configure
 
 from ..config import Settings
 
+try:
+    from novus_shared.embedding_config import get_embedding_dimension
+    from novus_shared.weaviate_auth import get_weaviate_auth, weaviate_auth_headers
+except ImportError:
+    import os
+    import sys
+    sys.path.append(os.path.join(os.path.dirname(__file__), "../../../shared"))
+    from embedding_config import get_embedding_dimension  # type: ignore
+    from weaviate_auth import get_weaviate_auth, weaviate_auth_headers  # type: ignore
+
 logger = logging.getLogger(__name__)
+
+
+def _bm25_property(name: str) -> dict[str, Any]:
+    """Property definition with BM25 indexing enabled."""
+    return {
+        "name": name,
+        "dataType": ["text"],
+        "indexSearchable": True,
+        "tokenization": "word",
+    }
+
+
+# The DocChunk schema, in one place.
+#
+# It used to be an inline literal in the create path, with a separate hand-written
+# `allowed_properties` set deciding what may be written. The two drifted: section_title
+# and heading_level were writable but had no column, so Weaviate's auto-schema invented
+# them with guessed types on some collections and dropped them on others. Neither
+# outcome raises anything — the only symptom is worse retrieval — so the two lists are
+# now one, with the allow-list derived from it below.
+DEFAULT_CLASS_PROPERTIES: list[dict[str, Any]] = [
+    {"name": "chunk_id", "dataType": ["text"]},
+    _bm25_property("text"),
+    _bm25_property("content"),
+    _bm25_property("summary"),
+    {"name": "chunk_type", "dataType": ["text"]},
+    {"name": "topic", "dataType": ["text"]},
+    {"name": "device", "dataType": ["text"]},
+    {"name": "version", "dataType": ["text"]},
+    {"name": "version_range", "dataType": ["text"]},
+    {"name": "class_name", "dataType": ["text"]},
+    {"name": "pdf_name", "dataType": ["text"]},
+    {"name": "tenant_id", "dataType": ["text"]},
+    {"name": "acl_level", "dataType": ["text"]},
+    {"name": "weaviate_collection", "dataType": ["text"]},
+    {"name": "kg_node_id", "dataType": ["text"]},
+    {"name": "provenance_uri", "dataType": ["text"]},
+    {"name": "meta_embedding_id", "dataType": ["text"]},
+    {"name": "page_number", "dataType": ["int"]},
+    {"name": "chunk_index", "dataType": ["int"]},
+    {"name": "token_count", "dataType": ["int"]},
+    # Document structure, written by the PDF pipeline. Without these a citation
+    # cannot name the section it came from.
+    {"name": "section_title", "dataType": ["text"]},
+    {"name": "heading_path", "dataType": ["text"]},
+    {"name": "heading_level", "dataType": ["int"]},
+    # Parent of this chunk, for small-to-big expansion: retrieve a tight chunk, then
+    # widen to its whole section for the answer context.
+    {"name": "parent_chunk_id", "dataType": ["text"]},
+    # First and last page of a chunk that spans a page break. Must be int[]:
+    # auto-schema infers number[] from a list of ints, which filters differently.
+    {"name": "page_range", "dataType": ["int[]"]},
+    {"name": "created_at", "dataType": ["date"]},
+    {"name": "updated_at", "dataType": ["date"]},
+    {"name": "is_procedure", "dataType": ["boolean"]},
+    {"name": "contains_commands", "dataType": ["boolean"]},
+    {"name": "contains_error_codes", "dataType": ["boolean"]},
+    # LLM-extracted metadata for enhanced retrieval.
+    {"name": "domain", "dataType": ["text"]},
+    {"name": "document_type", "dataType": ["text"]},
+    {"name": "main_topic", "dataType": ["text"]},
+    {"name": "confidence_score", "dataType": ["number"]},
+    {"name": "language", "dataType": ["text"]},
+]
+
+# Written only on the per-content-type collections, which declare their own columns
+# in create_content_type_class.
+CONTENT_TYPE_ONLY_PROPERTIES = frozenset(
+    {
+        "content_type",
+        "chunk_quality_score",
+        "document_summary",
+        "processing_timestamp",
+        "embedding_model",
+        "embedding_dimensions",
+    }
+)
+
 
 class WeaviateManager:
     """
@@ -23,47 +111,11 @@ class WeaviateManager:
         self.settings = settings
         self.client = None
         self.http: Optional[httpx.AsyncClient] = None
-        # Central list of allowed properties for the default schema. Only these will be inserted
+        # What may be written, derived from the schema rather than restated, so a new
+        # column cannot be declared-but-unwritable or writable-but-undeclared.
         self.allowed_properties = {
-            "chunk_id",
-            "text",
-            "summary",
-            "chunk_type",
-            "content_type",  # Added for content type support
-            "topic",
-            "device",
-            "version",
-            "version_range",
-            "class_name",
-            "pdf_name",
-            "tenant_id",
-            "acl_level",
-            "weaviate_collection",
-            "kg_node_id",
-            "provenance_uri",
-            "meta_embedding_id",
-            "page_number",
-            "chunk_index",
-            "token_count",
-            "chunk_quality_score",  # Added for quality scoring
-            "processing_timestamp",  # Added for processing metadata
-            "embedding_model",  # Added for tracking model used
-            "embedding_dimensions",  # Added for dimension tracking
-            "section_title",  # Added for document structure
-            "heading_level",  # Added for hierarchical structure
-            "document_summary",  # Added for document-level context
-            "created_at",
-            "updated_at",
-            "is_procedure",
-            "contains_commands",
-            "contains_error_codes",
-            # NEW: Dynamic LLM-extracted metadata fields for enhanced retrieval
-            "domain",  # Document domain (networking, finance, legal, etc.)
-            "document_type",  # Document type (manual, report, guide, etc.)
-            "main_topic",  # Primary topic of the chunk
-            "confidence_score",  # Overall confidence score for metadata quality
-            "language",  # Document language (en, es, fr, etc.)
-        }
+            prop["name"] for prop in DEFAULT_CLASS_PROPERTIES
+        } | set(CONTENT_TYPE_ONLY_PROPERTIES)
         
         # Dynamic class configurations for different content types
         self.content_type_configs = {
@@ -97,6 +149,19 @@ class WeaviateManager:
                 port = parsed.port or 8080
                 
                 logger.info(f"Attempting to connect to Weaviate at {host}:{port} (attempt {attempt + 1}/{max_retries})")
+
+                # Align vector dimensions with shared EMBEDDING_DIMENSION config
+                try:
+                    canonical_dim = get_embedding_dimension()
+                    if canonical_dim != self.settings.vector_dimensions:
+                        logger.info(
+                            "Overriding vector_dimensions %d -> %d from EMBEDDING_DIMENSION",
+                            self.settings.vector_dimensions,
+                            canonical_dim,
+                        )
+                        self.settings.vector_dimensions = canonical_dim
+                except Exception as dim_exc:
+                    logger.debug("Could not read EMBEDDING_DIMENSION: %s", dim_exc)
                 
                 self.client = weaviate.connect_to_custom(
                     http_host=host,
@@ -105,9 +170,14 @@ class WeaviateManager:
                     grpc_host=host,
                     grpc_port=50051,
                     grpc_secure=False,
+                    auth_credentials=get_weaviate_auth(self.settings.weaviate_api_key),
                 )
                 # REST client for schema operations not covered by the Python client
-                self.http = httpx.AsyncClient(base_url=f"http://{host}:{port}", timeout=30)
+                self.http = httpx.AsyncClient(
+                    base_url=f"http://{host}:{port}",
+                    timeout=30,
+                    headers=weaviate_auth_headers(self.settings.weaviate_api_key),
+                )
                 
                 # Test the connection
                 self.client.collections.list_all()
@@ -162,16 +232,79 @@ class WeaviateManager:
                     await self._create_default_class()
                 elif existing_dims is None:
                     logger.info(f"Default collection {self.settings.default_class_name} already exists (dimensions not specified in schema - preserving existing data)")
+                    await self._add_missing_properties(existing_schema)
                 else:
                     logger.info(f"Default collection {self.settings.default_class_name} already exists with correct dimensions")
+                    await self._add_missing_properties(existing_schema)
                 
         except Exception as e:
             logger.error(f"Failed to ensure default schema: {e}")
             raise
 
+    async def _add_missing_properties(self, existing_schema: dict[str, Any]) -> list[str]:
+        """
+        Add properties the code writes but the live collection lacks.
+
+        Weaviate allows adding properties to an existing collection, but never
+        removes or retypes them. So this only closes the gap in one direction, which
+        is the direction that matters: without it, a collection created before a
+        schema change keeps working while quietly discarding the new fields (or
+        letting auto-schema guess their types), and the symptom is not an error but
+        slightly worse answers.
+
+        Returns the names added, for logging and tests.
+        """
+        class_name = existing_schema.get("class") or self.settings.default_class_name
+        present = {
+            prop.get("name")
+            for prop in (existing_schema.get("properties") or [])
+            if prop.get("name")
+        }
+
+        missing = [p for p in self._default_class_properties() if p["name"] not in present]
+        if not missing:
+            logger.debug(f"Collection {class_name} has all expected properties")
+            return []
+
+        added: list[str] = []
+        for prop in missing:
+            try:
+                response = await self.http.post(
+                    f"/v1/schema/{class_name}/properties", json=prop
+                )
+                response.raise_for_status()
+                added.append(prop["name"])
+            except Exception as exc:
+                # One property failing must not stop the rest: a partial schema is
+                # strictly better than none, and startup should not be blocked by a
+                # column the running code may not even use yet.
+                logger.warning(
+                    f"Could not add property {prop['name']} ({prop['dataType']}) "
+                    f"to {class_name}: {exc}"
+                )
+
+        if added:
+            logger.info(
+                f"Added {len(added)} missing properties to {class_name}: {', '.join(added)}. "
+                "Existing objects have these unset; re-ingest to populate them."
+            )
+        return added
+
+    def _default_class_properties(self) -> list[dict[str, Any]]:
+        """
+        The DocChunk property definitions.
+
+        A method rather than direct use of the constant so both the create path and
+        the reconcile path go through one accessor, and tests can assert they agree.
+        Returns copies: the caller hands these to httpx as request bodies, and a
+        mutation would otherwise persist for the process's lifetime.
+        """
+        return [dict(prop) for prop in DEFAULT_CLASS_PROPERTIES]
+
+
     async def _create_default_class(self):
         """Create the default DocChunk class, supporting both new and legacy endpoints."""
-        body = {
+        body: Dict[str, Any] = {
             "class": self.settings.default_class_name,
             "description": "Document chunks for RAG system",
             "vectorizer": "none",
@@ -187,39 +320,13 @@ class WeaviateManager:
                     "dimensions": self.settings.vector_dimensions,
                 }
             },
-            "properties": [
-                {"name": "chunk_id", "dataType": ["text"]},
-                {"name": "text", "dataType": ["text"]},
-                {"name": "summary", "dataType": ["text"]},
-                {"name": "chunk_type", "dataType": ["text"]},
-                {"name": "topic", "dataType": ["text"]},
-                {"name": "device", "dataType": ["text"]},
-                {"name": "version", "dataType": ["text"]},
-                {"name": "version_range", "dataType": ["text"]},
-                {"name": "class_name", "dataType": ["text"]},
-                {"name": "pdf_name", "dataType": ["text"]},
-                {"name": "tenant_id", "dataType": ["text"]},
-                {"name": "acl_level", "dataType": ["text"]},
-                {"name": "weaviate_collection", "dataType": ["text"]},
-                {"name": "kg_node_id", "dataType": ["text"]},
-                {"name": "provenance_uri", "dataType": ["text"]},
-                {"name": "meta_embedding_id", "dataType": ["text"]},
-                {"name": "page_number", "dataType": ["int"]},
-                {"name": "chunk_index", "dataType": ["int"]},
-                {"name": "token_count", "dataType": ["int"]},
-                {"name": "created_at", "dataType": ["date"]},
-                {"name": "updated_at", "dataType": ["date"]},
-                {"name": "is_procedure", "dataType": ["boolean"]},
-                {"name": "contains_commands", "dataType": ["boolean"]},
-                {"name": "contains_error_codes", "dataType": ["boolean"]},
-                # NEW: Dynamic LLM-extracted metadata properties for enhanced retrieval
-                {"name": "domain", "dataType": ["text"]},
-                {"name": "document_type", "dataType": ["text"]},
-                {"name": "main_topic", "dataType": ["text"]},
-                {"name": "confidence_score", "dataType": ["number"]},
-                {"name": "language", "dataType": ["text"]},
-            ],
+            "properties": self._default_class_properties(),
         }
+        if self.settings.enable_native_multi_tenancy:
+            body["multiTenancyConfig"] = {
+                "enabled": True,
+                "autoTenantCreation": True,
+            }
         try:
             # Try new endpoint first
             r = await self.http.post("/v1/schema/classes", json=body)
@@ -241,6 +348,30 @@ class WeaviateManager:
                     raise
             else:
                 logger.error(f"Failed to create default class: {e}")
+
+    async def ensure_tenant(self, class_name: str, tenant_id: str) -> bool:
+        """
+        Ensure a Weaviate native tenant exists for the given collection.
+
+        No-op when enable_native_multi_tenancy is false.
+        """
+        if not self.settings.enable_native_multi_tenancy or not tenant_id:
+            return False
+        if not self.client:
+            return False
+        try:
+            from weaviate.classes.tenants import Tenant
+
+            collection = self.client.collections.get(class_name)
+            existing = {t.name for t in collection.tenants.get()}
+            if tenant_id in existing:
+                return True
+            collection.tenants.create([Tenant(name=tenant_id)])
+            logger.info("Created Weaviate tenant %s on %s", tenant_id, class_name)
+            return True
+        except Exception as exc:
+            logger.warning("Failed to ensure tenant %s on %s: %s", tenant_id, class_name, exc)
+            return False
 
     async def create_content_type_class(self, content_type: str, tenant_id: str = None) -> str:
         """
@@ -294,7 +425,10 @@ class WeaviateManager:
                 {"name": "embedding_model", "dataType": ["text"]},
                 {"name": "embedding_dimensions", "dataType": ["int"]},
                 {"name": "section_title", "dataType": ["text"]},
+                {"name": "heading_path", "dataType": ["text"]},
                 {"name": "heading_level", "dataType": ["int"]},
+                {"name": "parent_chunk_id", "dataType": ["text"]},
+                {"name": "page_range", "dataType": ["int[]"]},
                 {"name": "document_summary", "dataType": ["text"]},
                 {"name": "page_number", "dataType": ["int"]},
                 {"name": "chunk_index", "dataType": ["int"]},
@@ -749,12 +883,18 @@ class WeaviateManager:
             
             col = self.client.collections.get(class_name)
 
+            if self.settings.enable_native_multi_tenancy:
+                tenant_ids = {
+                    obj.get("tenant_id")
+                    for obj in objects
+                    if obj.get("tenant_id")
+                }
+                for tid in tenant_ids:
+                    await self.ensure_tenant(class_name, tid)
+
             # Use batch context manager for robust batch processing
             added_to_batch = 0
             failed_to_add = 0
-            total = len(objects)
-            success = 0
-            batch_failed_count = 0
             with col.batch.dynamic() as batch:
                 for i, (obj, vector) in enumerate(zip(objects, vectors)):
                     try:
@@ -768,10 +908,20 @@ class WeaviateManager:
                         failed_to_add += 1
                         logger.error(f"Failed to add item {i+1} to batch: {e}")
                         continue
-            # Check for failed objects if available
-            if hasattr(batch, 'failed_objects') and batch.failed_objects:
-                batch_failed_count = len(batch.failed_objects)
-                logger.error(f"Batch insertion failed for {batch_failed_count} objects")
+
+            # Server-side rejections are recorded on the collection's batch namespace.
+            # The object the context manager yields is a `_BatchCollection`, which has no
+            # `failed_objects` attribute at all, so reading them from there reports zero
+            # failures for every batch no matter how many objects Weaviate refused.
+            batch_failures = list(getattr(col.batch, "failed_objects", None) or [])
+            batch_failed_count = len(batch_failures)
+            if batch_failed_count:
+                reasons = "; ".join(str(f.message) for f in batch_failures[:3])
+                logger.error(
+                    f"Weaviate rejected {batch_failed_count}/{added_to_batch} objects "
+                    f"in {class_name}: {reasons}"
+                )
+
             success = added_to_batch - batch_failed_count
             failed_items = failed_to_add + batch_failed_count
             logger.info(f"Batch upsert completed: {success} successful, {failed_items} failed")
@@ -810,7 +960,30 @@ class WeaviateManager:
         ]:
             prepared.pop(nested_key, None)
 
-        # Remove auxiliary fields that must not be stored as properties
+        # Promote the structural fields the PDF pipeline now supplies. They are read
+        # from the nested metadata as a fallback because arangodb-updater consumes
+        # them from there, so both copies are populated upstream and either may be
+        # the one that survived.
+        if isinstance(metadata, dict):
+            for structural_key in (
+                "section_title",
+                "heading_path",
+                "heading_level",
+                "parent_chunk_id",
+                "page_range",
+                "page_number",
+            ):
+                if prepared.get(structural_key) in (None, "", []):
+                    value = metadata.get(structural_key)
+                    if value not in (None, "", []):
+                        prepared[structural_key] = value
+
+        # Remove auxiliary fields that must not be stored as properties.
+        #
+        # heading_level and section_title used to be dropped here. They are now
+        # first-class schema columns: dropping them meant the metadata fix upstream
+        # could not reach Weaviate, and arangodb-updater's same-section edges were
+        # built from data the vector store did not have.
         for drop_key in [
             "id",
             "_id",
@@ -819,8 +992,6 @@ class WeaviateManager:
             "event_id",
             "original_filename",
             "total_chunks",
-            "heading_level",
-            "section_title",
             "char_count",
             "word_count",
             "line_count",
@@ -843,15 +1014,49 @@ class WeaviateManager:
                 prepared[bool_field] = bool(prepared[bool_field])
         
         # Ensure integer fields are properly typed
-        for int_field in ['page_number', 'chunk_index', 'token_count']:
+        for int_field in ['page_number', 'chunk_index', 'token_count', 'heading_level']:
             if int_field in prepared and prepared[int_field] is not None:
-                prepared[int_field] = int(prepared[int_field])
+                try:
+                    prepared[int_field] = int(prepared[int_field])
+                except (TypeError, ValueError):
+                    # A non-numeric value here would fail the whole batch insert, so
+                    # the chunk loses one field rather than the document losing all
+                    # of its chunks.
+                    logger.warning(
+                        f"Dropping non-integer {int_field}={prepared[int_field]!r} "
+                        f"for chunk {prepared.get('chunk_id')}"
+                    )
+                    prepared.pop(int_field, None)
         
         # Ensure arrays are lists
         for array_field in ['extracted_commands', 'extracted_error_codes']:
             if array_field in prepared and prepared[array_field] is not None:
                 if not isinstance(prepared[array_field], list):
                     prepared[array_field] = [prepared[array_field]]
+
+        # page_range is int[]; a scalar or unparseable value would fail the insert.
+        page_range = prepared.get("page_range")
+        if page_range is not None:
+            if not isinstance(page_range, (list, tuple)):
+                page_range = [page_range]
+            try:
+                prepared["page_range"] = [int(p) for p in page_range]
+            except (TypeError, ValueError):
+                prepared.pop("page_range", None)
+
+        # `content` is the BM25 field and `text` is what was embedded. They are no
+        # longer aliases: `text` carries the contextual "Document: ... / Section: ..."
+        # prefix, and copying that into the BM25 field repeats the same tokens in
+        # every chunk of a document, which inflates keyword scores for whichever
+        # document has the longest title rather than the best match. `text_raw` is
+        # the clean chunk body the PDF pipeline emits for exactly this purpose.
+        raw_text = prepared.get("text_raw")
+        if raw_text and not prepared.get("content"):
+            prepared["content"] = raw_text
+        elif prepared.get("text") and not prepared.get("content"):
+            prepared["content"] = prepared["text"]
+        elif prepared.get("content") and not prepared.get("text"):
+            prepared["text"] = prepared["content"]
 
         # Finally, restrict to schema-allowed properties only
         filtered = {k: v for k, v in prepared.items() if k in self.allowed_properties}

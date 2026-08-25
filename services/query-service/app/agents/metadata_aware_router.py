@@ -13,6 +13,7 @@ Version: 1.0
 """
 
 from __future__ import annotations
+import asyncio
 import logging
 import json
 from typing import Any, Dict, List, Optional, Set
@@ -192,8 +193,9 @@ class MetadataAwareQueryRouter(AsyncAgent):
                 }
             """
             
-            cursor = arango_db.aql.execute(query)
-            domain_stats = list(cursor)
+            domain_stats = await asyncio.to_thread(
+                lambda: list(arango_db.aql.execute(query))
+            )
             
             # Query for available entities and topics
             # Support both new structure (main_topics, key_entities) and legacy (topics, entities)
@@ -212,8 +214,9 @@ class MetadataAwareQueryRouter(AsyncAgent):
                 }
             """
             
-            entities_cursor = arango_db.aql.execute(entities_query)
-            entity_docs = list(entities_cursor)
+            entity_docs = await asyncio.to_thread(
+                lambda: list(arango_db.aql.execute(entities_query))
+            )
             
             # Build inventory
             inventory = self._build_inventory_from_results(domain_stats, entity_docs)

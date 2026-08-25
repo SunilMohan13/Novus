@@ -23,6 +23,17 @@ from ..utils.shared_imports import BaseServiceException, PrometheusMetrics
 
 logger = logging.getLogger(__name__)
 
+ERROR_CODE_PAT = re.compile(
+    r"(ERR-\d{3,5}|BUG\d{4,6}|CSC[a-zA-Z0-9]{8}|%[A-Z]+-\d+-[A-Z_]+|error \d+|err-disabled)",
+    re.IGNORECASE,
+)
+TECHNICAL_KEYWORDS = [
+    "configure", "protocol", "interface", "command", "procedure", "setup",
+    "bgp", "ospf", "mpls", "acl", "nat", "qos", "vlan", "netconf", "snmp",
+    "routing", "switching", "troubleshoot", "debug",
+]
+TROUBLESHOOTING_KEYWORDS = ["error", "issue", "fail", "failed", "troubleshoot", "debug", "fix"]
+
 
 @dataclass
 class InferredContext:
@@ -176,6 +187,9 @@ class QueryRouter:
             # Build direct resolution (no external service call)
             resolution = self._build_direct_resolution(req, inferred)
             
+            use_sparse = self._detect_sparse_need(req.query)
+            use_graph = self._detect_graph_need(req.query, inferred)
+
             # Build query plan
             plan = {
                 "query": req.query,
@@ -183,7 +197,13 @@ class QueryRouter:
                 "filters": req.filters or {},
                 "top_k": req.top_k,
                 "resolution": resolution,
-                "inferred_context": inferred.to_dict()
+                "inferred_context": inferred.to_dict(),
+                "use_vector": True,
+                "use_sparse": use_sparse,
+                "use_graph": use_graph,
+                "need_rerank": True,
+                "synthesize": bool(req.synthesize) if req.synthesize is not None else True,
+                "debug": bool(req.debug) if req.debug is not None else False,
             }
             
             # Update statistics
@@ -351,6 +371,25 @@ class QueryRouter:
                     seen.add(entity_key)
         
         return entities
+
+    def _detect_sparse_need(self, query: str) -> bool:
+        """Enable sparse retrieval for error codes or technical keywords."""
+        normalized = (query or "").lower()
+        if ERROR_CODE_PAT.search(query):
+            return True
+        return any(kw in normalized for kw in TECHNICAL_KEYWORDS)
+
+    def _detect_graph_need(self, query: str, inferred: InferredContext) -> bool:
+        """Enable graph retrieval for device/vendor entities or troubleshooting intent."""
+        normalized = (query or "").lower()
+        if any(kw in normalized for kw in TROUBLESHOOTING_KEYWORDS):
+            return True
+        if inferred.document_type == "troubleshooting":
+            return True
+        entity_types = {e.get("type") for e in (inferred.entities or []) if isinstance(e, dict)}
+        if entity_types & {"DEVICE", "VENDOR", "MODEL"}:
+            return True
+        return False
 
     def _build_direct_resolution(self, req, inferred: InferredContext) -> Dict[str, Any]:
         """
